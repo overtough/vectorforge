@@ -93,9 +93,6 @@ class HnswIndex:
             self._unit[self._unit_size : n] = unit
             self._unit_size = n
 
-    def _unit_of(self, node: int) -> np.ndarray:
-        return self._unit[node]  # type: ignore[index]
-
     def _dist_to_vec(self, q, unit, node: int) -> float:
         """Distance from a query to a stored node.
 
@@ -111,27 +108,58 @@ class HnswIndex:
         diff = q - self.store.vectors[node]
         return float(np.dot(diff, diff))
 
-    def _node_dist(self, a: int, b: int) -> float:
+    def _dist_to_nodes(self, q, unit, nodes: list[int]) -> np.ndarray:
+        """Distances from one query to several stored nodes, vectorised.
+
+        Neighbours of an expanded graph node are scored in a single NumPy
+        matvec instead of one tiny ``np.dot`` call per neighbour.
+        """
         metric = self.store.metric
+        if metric == "cosine":
+            return 1.0 - (self._unit[nodes] @ unit)  # type: ignore[index]
+        rows = self.store.vectors[nodes]
         if metric == "dot":
-            return -float(np.dot(self.store.vectors[a], self.store.vectors[b]))
+            return -(rows @ q)
+        diff = rows - q
+        return np.einsum("ij,ij->i", diff, diff)
+
+    def _node_dists(self, a: int, nodes: list[int]) -> np.ndarray:
+        """Distances from stored node ``a`` to each node in ``nodes``."""
+        metric = self.store.metric
+        if metric == "cosine":
+            return 1.0 - (self._unit[nodes] @ self._unit[a])  # type: ignore[index]
+        vectors = self.store.vectors
+        rows = vectors[nodes]
+        if metric == "dot":
+            return -(rows @ vectors[a])
+        diff = rows - vectors[a]
+        return np.einsum("ij,ij->i", diff, diff)
+
+    def _node_dist(self, a: int, b: int) -> float:
+        """Distance between two stored nodes (used where short-circuiting helps)."""
+        metric = self.store.metric
         if metric == "cosine":
             return 1.0 - float(np.dot(self._unit[a], self._unit[b]))  # type: ignore[index]
-        diff = self.store.vectors[a] - self.store.vectors[b]
+        vectors = self.store.vectors
+        if metric == "dot":
+            return -float(np.dot(vectors[a], vectors[b]))
+        diff = vectors[a] - vectors[b]
         return float(np.dot(diff, diff))
 
-    # ----------------------------------------------------------- graph search
     def _greedy(self, q, unit, entry: int, layer: int) -> int:
         best = entry
         best_d = self._dist_to_vec(q, unit, best)
-        changed = True
-        while changed:
-            changed = False
-            for nb in self._adj[best][layer]:
-                d = self._dist_to_vec(q, unit, nb)
-                if d < best_d:
-                    best, best_d, changed = nb, d, True
-        return best
+        while True:
+            neighbors = self._adj[best][layer]
+            if not neighbors:
+                return best
+            dists = self._dist_to_nodes(q, unit, neighbors)
+            i = int(np.argmin(dists))
+            d = float(dists[i])
+            if d < best_d:
+                best, best_d = neighbors[i], d
+            else:
+                return best
 
     def _search_layer(
         self, q, unit, entry_points: list[int], ef: int, layer: int
@@ -140,20 +168,26 @@ class HnswIndex:
         visited = set(entry_points)
         candidates: list[tuple[float, int]] = []  # min-heap: closest first
         results: list[tuple[float, int]] = []  # max-heap via (-distance, -node)
-        for ep in entry_points:
-            d = self._dist_to_vec(q, unit, ep)
-            heapq.heappush(candidates, (d, ep))
-            heapq.heappush(results, (-d, -ep))
+        if entry_points:
+            for ep, d in zip(entry_points, self._dist_to_nodes(q, unit, entry_points)):
+                d = float(d)
+                heapq.heappush(candidates, (d, ep))
+                heapq.heappush(results, (-d, -ep))
         while candidates:
             d_c, c = heapq.heappop(candidates)
             worst = -results[0][0]
             if len(results) >= ef and d_c > worst:
                 break
+            fresh = []
             for nb in self._adj[c][layer]:
-                if nb in visited:
-                    continue
-                visited.add(nb)
-                d = self._dist_to_vec(q, unit, nb)
+                if nb not in visited:
+                    visited.add(nb)
+                    fresh.append(nb)
+            if not fresh:
+                continue
+            dists = self._dist_to_nodes(q, unit, fresh)
+            for nb, d in zip(fresh, dists):
+                d = float(d)
                 if len(results) < ef or d < -results[0][0]:
                     heapq.heappush(candidates, (d, nb))
                     heapq.heappush(results, (-d, -nb))
@@ -206,8 +240,8 @@ class HnswIndex:
                 links = self._adj[nb][layer]
                 links.append(node)
                 if len(links) > max_links:
-                    links.sort(key=lambda other: self._node_dist(nb, other))
-                    del links[max_links:]
+                    order = np.argsort(self._node_dists(nb, links), kind="stable")
+                    links[:] = [links[int(i)] for i in order[:max_links]]
             if found:
                 ep = found[0][1]
         if level > self.max_level:
