@@ -19,28 +19,46 @@ def validate_k(k) -> int:
     return int(k)
 
 
+def score_vectors(vectors: np.ndarray, query: np.ndarray, metric: str) -> np.ndarray:
+    """Scores of each row of a ``(m, d)`` float32 matrix against one query."""
+    if metric == "dot":
+        return (vectors @ query).astype(np.float64)
+    if metric == "cosine":
+        out = np.zeros(len(vectors), dtype=np.float64)
+        q_norm = float(np.linalg.norm(query.astype(np.float64)))
+        if q_norm == 0.0 or len(vectors) == 0:
+            return out
+        norms = np.linalg.norm(vectors, axis=1).astype(np.float64)
+        denom = norms * q_norm
+        dots = (vectors @ query).astype(np.float64)
+        np.divide(dots, denom, out=out, where=denom > 0)
+        np.clip(out, -1.0, 1.0, out=out)
+        return out
+    diff = vectors - query
+    return np.sqrt(np.einsum("ij,ij->i", diff, diff)).astype(np.float64)
+
+
+def select_top_k(scores: np.ndarray, k: int, higher_is_better: bool) -> np.ndarray:
+    """Indices of the best ``k`` scores, best first; ties -> lower index."""
+    n = len(scores)
+    k = min(int(k), n)
+    if k <= 0:
+        return np.empty(0, dtype=np.int64)
+    key = -scores if higher_is_better else scores
+    if k < n:
+        part = np.argpartition(key, k - 1)[:k]
+    else:
+        part = np.arange(n)
+    order = np.lexsort((part, key[part]))
+    return np.asarray(part[order][:k], dtype=np.int64)
+
+
 class BruteForceIndex:
     def __init__(self, store: VectorStore):
         self.store = store
 
     def _scores(self, query: np.ndarray) -> np.ndarray:
-        vectors = self.store.vectors
-        metric = self.store.metric
-        if metric == "dot":
-            return (vectors @ query).astype(np.float64)
-        if metric == "cosine":
-            q_norm = float(np.linalg.norm(query.astype(np.float64)))
-            out = np.zeros(len(vectors), dtype=np.float64)
-            if q_norm == 0.0 or len(vectors) == 0:
-                return out
-            norms = np.linalg.norm(vectors, axis=1).astype(np.float64)
-            denom = norms * q_norm
-            dots = (vectors @ query).astype(np.float64)
-            np.divide(dots, denom, out=out, where=denom > 0)
-            np.clip(out, -1.0, 1.0, out=out)
-            return out
-        diff = vectors - query
-        return np.sqrt(np.einsum("ij,ij->i", diff, diff)).astype(np.float64)
+        return score_vectors(self.store.vectors, query, self.store.metric)
 
     def search(self, query, k: int = 10) -> list[tuple[str, float]]:
         k = validate_k(k)
@@ -48,14 +66,7 @@ class BruteForceIndex:
         n = len(self.store)
         if k == 0 or n == 0:
             return []
-        k = min(k, n)
         scores = self._scores(q)
         higher_is_better = self.store.metric in ("cosine", "dot")
-        key = -scores if higher_is_better else scores
-        if k < n:
-            part = np.argpartition(key, k - 1)[:k]
-        else:
-            part = np.arange(n)
-        order = np.lexsort((part, key[part]))
-        chosen = part[order][:k]
+        chosen = select_top_k(scores, k, higher_is_better)
         return [(self.store.id_at(int(row)), float(scores[row])) for row in chosen]

@@ -1,12 +1,20 @@
-"""VectorForge facade: store + exact search + optional HNSW index, one .vf file.
+"""VectorForge facade: store + exact search + optional ANN index, one .vf file.
 
-File layout (all little-endian):
+Two ANN index types can be attached: HNSW (``HnswIndex``) or IVF-Flat
+(``IvfFlatIndex``).  Both read vectors from the shared ``VectorStore`` and
+receive new rows incrementally through ``insert_row``.
+
+File layout (all little-endian, version 2):
     magic "VFORGE1\\n"
     uint64 header length
-    UTF-8 JSON header: format, version, dim, metric, count, ids, hnsw meta
+    UTF-8 JSON header: format, version, dim, metric, count, ids,
+        "hnsw": metadata or null, "ivf": metadata or null
     count * dim float32 vectors
-    HNSW adjacency (only if "hnsw" is not null): per node, per layer,
-        uint32 neighbour count followed by that many uint32 row indices
+    index state (only if an index is present):
+        HNSW: per node, per layer: uint32 neighbour count + uint32 row ids
+        IVF:  uint32 cluster count + clusters*dim float32 centroids
+              + count uint32 labels
+Version 1 files (HNSW only, no "ivf" key) are still readable.
 """
 
 from __future__ import annotations
@@ -20,15 +28,17 @@ import numpy as np
 
 from .brute import BruteForceIndex, validate_k
 from .hnsw import HnswIndex
+from .ivf import DEFAULT_KMEANS_ITERS, DEFAULT_NLIST, DEFAULT_NPROBE, IvfFlatIndex
 from .metrics import validate_metric
 from .store import VectorStore
 
 FILE_MAGIC = b"VFORGE1\n"
+FILE_VERSION = 2
 MAX_HEADER_BYTES = 1 << 30
 
 
 class VectorForge:
-    """In-memory vector search engine with exact and HNSW-approximate search."""
+    """In-memory vector search engine: exact search plus an optional ANN index."""
 
     def __init__(
         self,
@@ -45,8 +55,11 @@ class VectorForge:
         self.M = int(M)
         self.ef_construction = int(ef_construction)
         self.ef_search = int(ef_search)
+        self.ivf_nlist = DEFAULT_NLIST
+        self.ivf_nprobe = DEFAULT_NPROBE
+        self.ivf_kmeans_iters = DEFAULT_KMEANS_ITERS
         self.seed = int(seed)
-        self._index: HnswIndex | None = None
+        self._index: HnswIndex | IvfFlatIndex | None = None
 
     # ---------------------------------------------------------------- helpers
     @property
@@ -64,6 +77,16 @@ class VectorForge:
     def has_index(self) -> bool:
         return self._index is not None
 
+    @property
+    def index_type(self) -> str | None:
+        if self._index is None:
+            return None
+        return "hnsw" if isinstance(self._index, HnswIndex) else "ivf"
+
+    @property
+    def index(self) -> HnswIndex | IvfFlatIndex | None:
+        return self._index
+
     # ------------------------------------------------------------------ write
     def add(self, vector_id: str, vector) -> None:
         self.store.add(vector_id, vector)
@@ -79,23 +102,43 @@ class VectorForge:
 
     def build_index(
         self,
+        index_type: str = "hnsw",
         M: int | None = None,
         ef_construction: int | None = None,
         ef_search: int | None = None,
         seed: int | None = None,
-    ) -> HnswIndex:
-        """Build (or rebuild) the HNSW graph from the current vectors."""
-        params = {
-            "M": self.M if M is None else M,
-            "ef_construction": self.ef_construction if ef_construction is None else ef_construction,
-            "ef_search": self.ef_search if ef_search is None else ef_search,
-            "seed": self.seed if seed is None else seed,
-        }
-        index = HnswIndex(self.store, **params)
-        index.build()
-        self.M = index.M
-        self.ef_construction = index.ef_construction
-        self.ef_search = index.ef_search
+        nlist: int | None = None,
+        nprobe: int | None = None,
+        kmeans_iters: int | None = None,
+    ) -> HnswIndex | IvfFlatIndex:
+        """Build (or rebuild) an ANN index: ``"hnsw"`` or ``"ivf"`` (IVF-Flat)."""
+        if index_type not in ("hnsw", "ivf"):
+            raise ValueError("index_type must be 'hnsw' or 'ivf'")
+        use_seed = self.seed if seed is None else seed
+        if index_type == "hnsw":
+            index = HnswIndex(
+                self.store,
+                M=self.M if M is None else M,
+                ef_construction=self.ef_construction if ef_construction is None else ef_construction,
+                ef_search=self.ef_search if ef_search is None else ef_search,
+                seed=use_seed,
+            )
+            index.build()
+            self.M = index.M
+            self.ef_construction = index.ef_construction
+            self.ef_search = index.ef_search
+        else:
+            index = IvfFlatIndex(
+                self.store,
+                nlist=self.ivf_nlist if nlist is None else nlist,
+                nprobe=self.ivf_nprobe if nprobe is None else nprobe,
+                kmeans_iters=self.ivf_kmeans_iters if kmeans_iters is None else kmeans_iters,
+                seed=use_seed,
+            )
+            index.build()
+            self.ivf_nlist = index.nlist
+            self.ivf_nprobe = index.nprobe
+            self.ivf_kmeans_iters = index.kmeans_iters
         self.seed = index.seed
         self._index = index
         return index
@@ -107,11 +150,13 @@ class VectorForge:
         k: int = 10,
         mode: str = "auto",
         ef_search: int | None = None,
+        nprobe: int | None = None,
     ) -> list[tuple[str, float]]:
         """Return ``[(id, score), ...]`` best first.
 
-        mode: "exact" (brute force), "ann" (HNSW, requires built index) or
-        "auto" (use the index if one is built, otherwise exact search).
+        mode: "exact" (brute force), "ann" (the built ANN index: HNSW or IVF)
+        or "auto" (use the index if one is built, otherwise exact search).
+        ``ef_search`` applies to HNSW, ``nprobe`` to IVF.
         """
         if mode not in ("auto", "exact", "ann"):
             raise ValueError("mode must be 'auto', 'exact' or 'ann'")
@@ -122,13 +167,21 @@ class VectorForge:
             return self._exact.search(query, k)
         if self._index is None:
             raise RuntimeError("no ANN index built; call build_index() or use mode='exact'")
-        return self._index.search(query, k, ef_search=ef_search)
+        if isinstance(self._index, HnswIndex):
+            return self._index.search(query, k, ef_search=ef_search)
+        return self._index.search(query, k, nprobe=nprobe)
 
     def search_exact(self, query, k: int = 10) -> list[tuple[str, float]]:
         return self._exact.search(query, k)
 
-    def search_ann(self, query, k: int = 10, ef_search: int | None = None) -> list[tuple[str, float]]:
-        return self.search(query, k, mode="ann", ef_search=ef_search)
+    def search_ann(
+        self,
+        query,
+        k: int = 10,
+        ef_search: int | None = None,
+        nprobe: int | None = None,
+    ) -> list[tuple[str, float]]:
+        return self.search(query, k, mode="ann", ef_search=ef_search, nprobe=nprobe)
 
     def info(self) -> dict:
         info = {
@@ -138,24 +191,27 @@ class VectorForge:
             "has_index": self.has_index,
         }
         if self._index is not None:
-            info["index"] = {
-                "type": "hnsw",
-                **self._index.meta(),
-                "edges": self._index.edge_count(),
-            }
+            index_info = dict(self._index.meta())
+            if isinstance(self._index, HnswIndex):
+                index_info = {"type": "hnsw", **index_info, "edges": self._index.edge_count()}
+            info["index"] = index_info
+            info["index_type"] = index_info["type"]
         return info
 
     # ------------------------------------------------------------ persistence
     def save(self, path) -> Path:
         path = Path(path)
+        hnsw = self._index if isinstance(self._index, HnswIndex) else None
+        ivf = self._index if isinstance(self._index, IvfFlatIndex) else None
         header = {
             "format": "vectorforge",
-            "version": 1,
+            "version": FILE_VERSION,
             "dim": self.dim,
             "metric": self.metric,
             "count": len(self),
             "ids": self.store.ids,
-            "hnsw": self._index.meta() if self._index is not None else None,
+            "hnsw": hnsw.meta() if hnsw is not None else None,
+            "ivf": ivf.meta() if ivf is not None else None,
         }
         header_bytes = json.dumps(header, ensure_ascii=False).encode("utf-8")
         tmp = path.with_name(path.name + ".tmp")
@@ -165,8 +221,10 @@ class VectorForge:
                 f.write(struct.pack("<Q", len(header_bytes)))
                 f.write(header_bytes)
                 f.write(np.ascontiguousarray(self.store.vectors, dtype="<f4").tobytes())
-                if self._index is not None:
-                    self._index.write_edges(f)
+                if hnsw is not None:
+                    hnsw.write_edges(f)
+                elif ivf is not None:
+                    ivf.write_state(f)
             os.replace(tmp, path)
         except BaseException:
             try:
@@ -193,8 +251,9 @@ class VectorForge:
             header = json.loads(raw_header)
             if not isinstance(header, dict) or header.get("format") != "vectorforge":
                 raise ValueError("corrupt file: bad header")
-            if header.get("version") != 1:
-                raise ValueError(f"unsupported file version {header.get('version')!r}")
+            version = header.get("version")
+            if version not in (1, 2):
+                raise ValueError(f"unsupported file version {version!r}")
             metric = header.get("metric")
             validate_metric(metric)
             dim = header.get("dim")
@@ -219,6 +278,9 @@ class VectorForge:
             vectors = np.frombuffer(raw, dtype="<f4").reshape(count, dim)
             engine.store._install(ids, vectors)
             hnsw_meta = header.get("hnsw")
+            ivf_meta = header.get("ivf") if version >= 2 else None
+            if hnsw_meta is not None and ivf_meta is not None:
+                raise ValueError("corrupt file: multiple indexes present")
             if hnsw_meta is not None:
                 if not isinstance(hnsw_meta, dict):
                     raise ValueError("corrupt file: bad index metadata")
@@ -228,4 +290,13 @@ class VectorForge:
                 engine.ef_construction = index.ef_construction
                 engine.ef_search = index.ef_search
                 engine.seed = index.seed
+            elif ivf_meta is not None:
+                if not isinstance(ivf_meta, dict):
+                    raise ValueError("corrupt file: bad index metadata")
+                ivf = IvfFlatIndex.from_state(engine.store, ivf_meta, f)
+                engine._index = ivf
+                engine.ivf_nlist = ivf.nlist
+                engine.ivf_nprobe = ivf.nprobe
+                engine.ivf_kmeans_iters = ivf.kmeans_iters
+                engine.seed = ivf.seed
         return engine

@@ -122,7 +122,7 @@ def main() -> None:
     ax.text(
         3,
         93.1,
-        "Vector search built from scratch: exact brute force + HNSW · repository module in parentheses",
+        "Vector search built from scratch: exact brute force + HNSW / IVF-Flat · repository module in parentheses",
         fontsize=10,
         color=MUTED,
         va="top",
@@ -131,7 +131,7 @@ def main() -> None:
     # ------------------------------------------------------------- interfaces
     interfaces = [
         ("CLI  (cli.py)", "python -m vectorforge\ncreate · add · add-batch\nbuild · search · info"),
-        ("Python API / library", "from vectorforge import VectorForge\nembed the engine in your code\nVectorForge / VectorStore / HnswIndex"),
+        ("Python API / library", "from vectorforge import VectorForge\nembed the engine in your code\nVectorForge · HnswIndex · IvfFlatIndex"),
         ("Demo app  (examples/)", "document_search.py\nfrom-scratch TF-IDF vectors\ncosine retrieval with HNSW"),
         ("Benchmarks  (bench/)", "benchmark.py\nscale runs (1k / 10k / 100k)\nef · M · ef_construction sweeps"),
     ]
@@ -149,8 +149,8 @@ def main() -> None:
         94,
         14,
         "VectorForge facade  (engine.py)",
-        "owns VectorStore + BruteForceIndex + optional HnswIndex   ·   add / add_batch (validated, index in sync)   ·   build_index\n"
-        "search(query, k, mode='auto' | 'exact' | 'ann', ef_search)   ·   save(path) / load(path)   ·   info()",
+        "owns VectorStore + BruteForceIndex + optional HnswIndex or IvfFlatIndex   ·   add / add_batch (validated, index in sync)   ·   build_index\n"
+        "search(query, k, mode='auto' | 'exact' | 'ann', ef_search / nprobe)   ·   save(path) / load(path)   ·   info()",
         FACADE_FC,
         FACADE_FC,
         title_color=FACADE_TITLE,
@@ -162,37 +162,51 @@ def main() -> None:
     )
 
     # ------------------------------------------------------------------ core
-    core_y, core_h, core_w = 34.0, 20.0, 28.0
+    core_y, core_h, core_w = 34.0, 20.0, 22.0
+    core_xs = (3.0, 27.0, 51.0, 75.0)
     card(
-        ax, 3, core_y, core_w, core_h,
+        ax, core_xs[0], core_y, core_w, core_h,
         "VectorStore  (store.py)",
         "unique string ids ↔ row index\ndimension + metric validation\nfloat32 (N × d) growable buffer\natomic add_batch (validate first)\nstandalone .vfstore save / load",
-        STORE_FC, STORE_EC, title_size=11.8, body_size=8.4,
+        STORE_FC, STORE_EC, title_size=10.2, body_size=7.9,
     )
     card(
-        ax, 36, core_y, core_w, core_h,
-        "BruteForceIndex  (brute.py)",
-        "exact Top-K, O(N · d) per query\nvectorised scoring (BLAS matvec)\nargpartition + lexsort for Top-K\nties broken by insertion order\nRecall@K / speedup ground truth",
-        BRUTE_FC, BRUTE_EC, title_size=11.8, body_size=8.4,
+        ax, core_xs[1], core_y, core_w, core_h,
+        "BruteForceIndex (brute.py)",
+        "exact Top-K, O(N · d) scan\nvectorised scoring (BLAS)\nargpartition + lexsort\nties → insertion order\nRecall@K / speedup baseline",
+        BRUTE_FC, BRUTE_EC, title_size=10.2, body_size=7.9,
     )
     card(
-        ax, 69, core_y, core_w, core_h,
-        "HnswIndex  (hnsw.py)",
-        "layered navigable graph (M, ef)\nbest-first heap search on layer 0\ndiversity heuristic (Algorithm 4)\nincremental insert · seeded builds\ncosine: normalised rows + batched distances",
-        HNSW_FC, HNSW_EC, title_size=11.8, body_size=8.4,
+        ax, core_xs[2], core_y, core_w, core_h,
+        "HnswIndex (hnsw.py)",
+        "layered navigable graph (M, ef)\nbest-first heap search, layer 0\ndiversity heuristic · seeded build\nincremental insert\ncosine: normalised + batched distances",
+        HNSW_FC, HNSW_EC, title_size=10.2, body_size=7.9,
+    )
+    IVF_FC, IVF_EC = "#e6f5f7", "#1c8796"
+    card(
+        ax, core_xs[3], core_y, core_w, core_h,
+        "IvfFlatIndex (ivf.py)",
+        "k-means++ quantizer (nlist)\ninverted lists of row ids\nprobe nprobe nearest cells\nexact scan of candidates\nseeded training · incremental insert",
+        IVF_FC, IVF_EC, title_size=10.2, body_size=7.9,
     )
 
     # facade -> core
-    for cx, label in ((17, "owns / mutates"), (50, "delegates exact search"), (83, "builds + ANN search")):
+    for cx, label in (
+        (14, "owns / mutates"),
+        (38, "delegates exact search"),
+        (62, "builds + ANN search"),
+        (86, "trains + probes"),
+    ):
         arrow(ax, cx, 60, cx, core_y + core_h + 0.1, color="#35506b")
-        ax.text(cx + 0.8, 57.15, label, ha="left", va="center", fontsize=8, color=MUTED, style="italic")
+        ax.text(cx + 0.7, 57.15, label, ha="left", va="center", fontsize=7.4, color=MUTED, style="italic")
 
-    # core dependencies: brute & hnsw read vectors from the store
-    arrow(ax, 36, 44, 31.1, 44, color=DEP)
-    ax.text(33.4, 45.3, "uses", ha="center", va="center", fontsize=7.6, color=MUTED)
-    ax.plot([83, 83], [34, 30.3], color=DEP, lw=1.4, zorder=4)
-    ax.plot([83, 17], [30.3, 30.3], color=DEP, lw=1.4, zorder=4)
-    arrow(ax, 17, 30.3, 17, 34.0 + 0.05, color=DEP)
+    # core dependencies: all three indexes read vectors from the store
+    arrow(ax, 27, 44, 25.1, 44, color=DEP)
+    ax.text(26, 45.4, "uses", ha="center", va="center", fontsize=6.8, color=MUTED)
+    ax.plot([62, 62], [34, 30.3], color=DEP, lw=1.4, zorder=4)
+    ax.plot([86, 86], [34, 30.3], color=DEP, lw=1.4, zorder=4)
+    ax.plot([86, 14], [30.3, 30.3], color=DEP, lw=1.4, zorder=4)
+    arrow(ax, 14, 30.3, 14, 34.0 + 0.05, color=DEP)
     ax.text(
         50, 30.3,
         " reads row vectors (ids ↔ row index) ",
@@ -216,7 +230,7 @@ def main() -> None:
     card(
         ax, 36, fy, 38.0, fh,
         "Persistence  —  single .vf file",
-        "magic 'VFORGE1\\n' + u64 header length + JSON header\n(dim, metric, ids, HNSW params, levels, entry point)\nfloat32 vectors (N × d) + uint32 HNSW adjacency\natomic write (tmp + os.replace) · validated load",
+        "magic 'VFORGE1\\n' + u64 header length + JSON header\n(dim, metric, ids, index type, params, levels, entry point)\nfloat32 vectors (N × d) + index state (HNSW adjacency\nor IVF centroids + labels) · atomic write · validated load",
         SUB_FC, "#c2cbd4", title_color=INK, body_color=MUTED,
         title_size=9.6, body_size=7.5, lw=1.0, r=1.2, title_drop=1.4, body_linespacing=1.4,
     )
@@ -231,7 +245,7 @@ def main() -> None:
     # ------------------------------------------------------------------ footer
     ax.text(3, 4.4, "Read as: interfaces → VectorForge facade → core engine → shared foundations.   Arrows = uses / depends on.",
             fontsize=8.6, color=MUTED, style="italic", va="center")
-    ax.text(3, 1.9, "Exact search scores every stored vector in BruteForceIndex.  ANN search traverses the layered graph in HnswIndex.  All core algorithms are written from scratch; NumPy evaluates basic linear algebra only.",
+    ax.text(3, 1.9, "Exact search: BruteForceIndex scores every stored vector.  ANN: HnswIndex (graph) or IvfFlatIndex (k-means lists).  Core algorithms are written from scratch; NumPy evaluates basic linear algebra only.",
             fontsize=8.6, color=MUTED, style="italic", va="center")
 
     out = Path(__file__).resolve().parent

@@ -4,8 +4,9 @@ Examples:
     python -m vectorforge create db.vf --dim 3 --metric cosine
     python -m vectorforge add db.vf --id a --vector "[1, 2, 3]"
     python -m vectorforge add-batch db.vf --vectors data.npy --ids ids.txt
-    python -m vectorforge build db.vf --M 16 --ef-construction 200 --ef-search 50
-    python -m vectorforge search db.vf --vector "[1, 2, 3]" -k 5
+    python -m vectorforge build db.vf --type hnsw --M 16 --ef-construction 200 --ef-search 50
+    python -m vectorforge build db.vf --type ivf --nlist 64 --nprobe 8 --kmeans-iters 20
+    python -m vectorforge search db.vf --vector "[1, 2, 3]" -k 5 [--mode auto|exact|ann]
     python -m vectorforge info db.vf
 """
 
@@ -20,6 +21,7 @@ import time
 import numpy as np
 
 from .engine import VectorForge
+from .hnsw import HnswIndex
 from .metrics import METRICS
 
 
@@ -84,24 +86,29 @@ def _cmd_build(args) -> int:
     engine = VectorForge.load(args.path)
     started = time.perf_counter()
     index = engine.build_index(
+        index_type=args.index_type,
         M=args.M,
         ef_construction=args.ef_construction,
         ef_search=args.ef_search,
         seed=args.seed,
+        nlist=args.nlist,
+        nprobe=args.nprobe,
+        kmeans_iters=args.kmeans_iters,
     )
     elapsed = time.perf_counter() - started
     engine.save(args.path)
+    result = index.meta()
+    result.pop("type", None)
+    result.pop("levels", None)  # per-node levels are too verbose for the CLI summary
+    if isinstance(index, HnswIndex):
+        result["edges"] = index.edge_count()
     print(
         json.dumps(
             {
-                "built": "hnsw",
+                "built": engine.index_type,
                 "count": len(engine),
                 "seconds": round(elapsed, 4),
-                "M": index.M,
-                "ef_construction": index.ef_construction,
-                "ef_search": index.ef_search,
-                "edges": index.edge_count(),
-                "max_level": index.max_level,
+                **result,
             }
         )
     )
@@ -116,17 +123,25 @@ def _cmd_search(args) -> int:
         mode = "ann" if engine.has_index else "exact"
     if mode == "ann" and not engine.has_index:
         raise ValueError("this database has no ANN index; run 'build' first or use --mode exact")
+    if engine.index_type == "ivf" and args.ef_search is not None:
+        raise ValueError("--ef-search applies only to HNSW indexes; use --nprobe for IVF")
+    if engine.index_type == "hnsw" and args.nprobe is not None:
+        raise ValueError("--nprobe applies only to IVF indexes; use --ef-search for HNSW")
     started = time.perf_counter()
-    if args.ef_search is not None:
-        results = engine.search(query, k=args.k, mode=mode, ef_search=args.ef_search)
-    else:
-        results = engine.search(query, k=args.k, mode=mode)
+    results = engine.search(
+        query,
+        k=args.k,
+        mode=mode,
+        ef_search=args.ef_search,
+        nprobe=args.nprobe,
+    )
     elapsed_ms = (time.perf_counter() - started) * 1000.0
     print(
         json.dumps(
             {
                 "mode": mode,
                 "metric": engine.metric,
+                "index_type": engine.index_type,
                 "k": args.k,
                 "elapsed_ms": round(elapsed_ms, 3),
                 "results": [{"id": rid, "score": score} for rid, score in results],
@@ -145,33 +160,34 @@ def _cmd_info(args) -> int:
     return 0
 
 
+def add_hnsw_build_params(p: argparse.ArgumentParser, with_defaults: bool = True) -> None:
+    p.add_argument("--M", type=int, default=16 if with_defaults else None, help="HNSW neighbours per layer (default 16)")
+    p.add_argument(
+        "--ef-construction",
+        type=int,
+        default=200 if with_defaults else None,
+        help="HNSW construction beam width (default 200)",
+    )
+    p.add_argument(
+        "--ef-search",
+        type=int,
+        default=50 if with_defaults else None,
+        help="HNSW default search beam width (default 50)",
+    )
+    p.add_argument("--seed", type=int, default=42 if with_defaults else None, help="index RNG seed (default 42)")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="vectorforge", description="VectorForge: a vector search engine built from scratch."
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    def add_build_params(p: argparse.ArgumentParser, with_defaults: bool = True) -> None:
-        p.add_argument("--M", type=int, default=16 if with_defaults else None, help="HNSW neighbours per layer (default 16)")
-        p.add_argument(
-            "--ef-construction",
-            type=int,
-            default=200 if with_defaults else None,
-            help="HNSW construction beam width (default 200)",
-        )
-        p.add_argument(
-            "--ef-search",
-            type=int,
-            default=50 if with_defaults else None,
-            help="HNSW default search beam width (default 50)",
-        )
-        p.add_argument("--seed", type=int, default=42 if with_defaults else None, help="HNSW RNG seed (default 42)")
-
     p = sub.add_parser("create", help="create a new empty database file")
     p.add_argument("path")
     p.add_argument("--dim", type=int, required=True)
     p.add_argument("--metric", choices=METRICS, default="cosine")
-    add_build_params(p)
+    add_hnsw_build_params(p)
     p.set_defaults(func=_cmd_create)
 
     p = sub.add_parser("add", help="add one vector to an existing database")
@@ -186,9 +202,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ids", required=True, help="text file with one id per line")
     p.set_defaults(func=_cmd_add_batch)
 
-    p = sub.add_parser("build", help="build (or rebuild) the HNSW index")
+    p = sub.add_parser("build", help="build (or rebuild) an ANN index: HNSW or IVF-Flat")
     p.add_argument("path")
-    add_build_params(p, with_defaults=False)
+    p.add_argument("--type", choices=("hnsw", "ivf"), default="hnsw", dest="index_type",
+                   help="index type (default hnsw)")
+    add_hnsw_build_params(p, with_defaults=False)
+    p.add_argument("--nlist", type=int, default=None, help="IVF: number of k-means clusters (default 64)")
+    p.add_argument("--nprobe", type=int, default=None, help="IVF: lists probed per query (default 8)")
+    p.add_argument("--kmeans-iters", type=int, default=None, help="IVF: max Lloyd iterations (default 20)")
     p.set_defaults(func=_cmd_build)
 
     p = sub.add_parser("search", help="search a database")
@@ -196,7 +217,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vector", required=True, help="JSON list, e.g. '[0.1, 0.2, 0.3]'")
     p.add_argument("-k", type=int, default=10)
     p.add_argument("--mode", choices=("auto", "exact", "ann"), default="auto")
-    p.add_argument("--ef-search", type=int, default=None)
+    p.add_argument("--ef-search", type=int, default=None, help="HNSW: override search beam width")
+    p.add_argument("--nprobe", type=int, default=None, help="IVF: override number of probed lists")
     p.set_defaults(func=_cmd_search)
 
     p = sub.add_parser("info", help="show database contents and index parameters")

@@ -85,6 +85,60 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(json.loads(out)["results"][0]["id"], "a")
             self.assertAlmostEqual(json.loads(out)["results"][0]["score"], 0.0)
 
+    def test_ivf_build_and_search(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "db.vf")
+            code, _, _ = run_cli("create", path, "--dim", "2", "--metric", "cosine")
+            self.assertEqual(code, 0)
+            points = [(1.0, 0.0), (0.98, 0.2), (0.0, 1.0), (0.1, 0.99), (-1.0, 0.0)]
+            for i, (x, y) in enumerate(points):
+                code, _, _ = run_cli("add", path, "--id", f"p{i}", "--vector", json.dumps([x, y]))
+                self.assertEqual(code, 0)
+
+            code, out, err = run_cli(
+                "build", path, "--type", "ivf", "--nlist", "2", "--nprobe", "1", "--kmeans-iters", "5"
+            )
+            self.assertEqual(code, 0, err)
+            built = json.loads(out)
+            self.assertEqual(built["built"], "ivf")
+            self.assertEqual(built["nlist"], 2)
+            self.assertEqual(built["clusters"], 2)
+            self.assertEqual(built["nprobe"], 1)
+
+            code, out, _ = run_cli("info", path)
+            info = json.loads(out)
+            self.assertEqual(info["index_type"], "ivf")
+            self.assertEqual(info["index"]["nprobe"], 1)
+
+            code, out, err = run_cli(
+                "search", path, "--vector", "[1, 0]", "-k", "2", "--mode", "ann", "--nprobe", "2"
+            )
+            self.assertEqual(code, 0, err)
+            res = json.loads(out)
+            self.assertEqual(res["index_type"], "ivf")
+            self.assertEqual(res["results"][0]["id"], "p0")
+
+            # incremental add after an IVF build keeps the lists in sync
+            code, _, _ = run_cli("add", path, "--id", "p5", "--vector", "[0.6, 0.8]")
+            self.assertEqual(code, 0)
+            code, out, _ = run_cli(
+                "search", path, "--vector", "[0.6, 0.8]", "-k", "1", "--mode", "ann", "--nprobe", "2"
+            )
+            self.assertEqual(json.loads(out)["results"][0]["id"], "p5")
+
+            # index-specific flags are rejected for the wrong index type
+            code, _, err = run_cli("search", path, "--vector", "[1, 0]", "--mode", "ann", "--ef-search", "5")
+            self.assertEqual(code, 1)
+            self.assertIn("--ef-search", err)
+
+            # rebuilding the same file as HNSW replaces the IVF index
+            code, out, _ = run_cli("build", path, "--type", "hnsw", "--M", "2", "--ef-construction", "5", "--ef-search", "5")
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out)["built"], "hnsw")
+            code, _, err = run_cli("search", path, "--vector", "[1, 0]", "--mode", "ann", "--nprobe", "2")
+            self.assertEqual(code, 1)
+            self.assertIn("--nprobe", err)
+
     def test_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             missing = os.path.join(tmp, "missing.vf")

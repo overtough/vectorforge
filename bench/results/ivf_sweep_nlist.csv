@@ -1,0 +1,5 @@
+dataset,n,dim,metric,k,queries,index,nlist,clusters,nprobe,kmeans_iters,data_seed,index_seed,build_s,exact_ms,ann_ms,speedup,recall,vectors_bytes,index_bytes,total_bytes
+gaussian,10000,128,cosine,10,100,ivf,16,16,8,20,42,7,0.0098,0.40625,0.42628,0.953,0.727,5120000,128192,5248192
+gaussian,10000,128,cosine,10,100,ivf,32,32,8,20,42,7,0.0143,0.40751,0.21853,1.865,0.524,5120000,136384,5256384
+gaussian,10000,128,cosine,10,100,ivf,64,64,8,20,42,7,0.0245,0.40293,0.12312,3.273,0.364,5120000,152768,5272768
+gaussian,10000,128,cosine,10,100,ivf,128,128,8,20,42,7,0.0452,0.40944,0.09265,4.419,0.257,5120000,185536,5305536
