@@ -11,10 +11,52 @@ VectorForge is a vector search engine built from scratch for the ACM Student Cha
 - **Readable algorithms.** Files are small and named after their job; tricky invariants are documented in the code.
 - Only Python ≥ 3.10 and NumPy are needed for the core. Matplotlib is only required to regenerate benchmark plots.
 
-## 2. Repository layout
+## 2. Architecture and repository layout
+
+![VectorForge architecture](docs/architecture.png)
+
+The engine is layered so the interfaces stay thin:
+
+- **Interfaces** — `cli.py`, the importable library, the demo app and the benchmark harness all go through `VectorForge`.
+- **Facade** (`engine.py`) — owns `VectorStore`, `BruteForceIndex` and an optional `HnswIndex`; routes queries (`exact` / `ann` / `auto`), keeps the graph in sync on inserts, and implements `.vf` save/load.
+- **Core structures** — `VectorStore` owns ids ↔ rows, validation and float32 storage; `BruteForceIndex` is the exact baseline; `HnswIndex` is the layered graph index. Both indexes read row vectors from the store.
+- **Foundations** — `metrics.py` (pure-Python metric definitions), the persistence format, and NumPy used only for basic numerical helpers.
+
+Source of the diagram: [`docs/make_architecture.py`](docs/make_architecture.py) (regenerates `docs/architecture.png` and `.svg`). Editable Mermaid version:
+
+```mermaid
+flowchart TB
+    subgraph IF["Interfaces"]
+        CLI["CLI · cli.py"]
+        API["Python API / library"]
+        DEMO["Demo app · examples/document_search.py"]
+        BENCH["Benchmarks · bench/benchmark.py"]
+    end
+    ENGINE["VectorForge facade · engine.py"]
+    STORE["VectorStore · store.py"]
+    BRUTE["BruteForceIndex · brute.py"]
+    HNSW["HnswIndex · hnsw.py"]
+    subgraph FOUND["Foundations"]
+        METRICS["metrics.py · pure Python"]
+        PERSIST["Persistence · single .vf file"]
+        NUMPY["NumPy · basic helpers only"]
+    end
+    CLI & API & DEMO & BENCH --> ENGINE
+    ENGINE --> STORE
+    ENGINE --> BRUTE
+    ENGINE --> HNSW
+    BRUTE --> STORE
+    HNSW --> STORE
+    STORE & BRUTE & HNSW --> METRICS
+    ENGINE & STORE & HNSW --> PERSIST
+    STORE & BRUTE & HNSW --> NUMPY
+```
+
+### Repository layout
 
 | Path | Purpose |
 | --- | --- |
+| `docs/architecture.{png,svg}` | Architecture diagram (+ `docs/make_architecture.py` generator) |
 | `vectorforge/metrics.py` | Pure-Python dot, Euclidean, cosine; score/distance conversions |
 | `vectorforge/store.py` | `VectorStore`: append-only float32 vectors + id ↔ row map; validation; binary save/load |
 | `vectorforge/brute.py` | `BruteForceIndex`: exact top-k scan, the correctness baseline |

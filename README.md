@@ -17,6 +17,12 @@ Built for the ACM Student Chapter IIT Roorkee **VectorForge** problem statement.
 - **Benchmarks** (`bench/benchmark.py`): 1k / 10k / 100k vectors, 128-d, two data distributions, Recall@K / latency / build time / memory / speedup, parameter sweeps, plots, committed raw results.
 - **Demo app** (`examples/document_search.py`): TF-IDF document retrieval using the engine's HNSW index.
 
+## Architecture
+
+![VectorForge architecture](docs/architecture.png)
+
+Interfaces → `VectorForge` facade (`engine.py`) → core structures (`VectorStore`, `BruteForceIndex`, `HnswIndex`) → shared foundations (`metrics.py`, persistence, NumPy helpers). Full explanation, editable Mermaid source and per-file layout: [DESIGN.md §2](DESIGN.md#2-architecture-and-repository-layout).
+
 ## Quick start
 
 Requirements: Python ≥ 3.10 and NumPy (tested on Python 3.14.7, NumPy 2.5.2, macOS arm64 / Apple M4). Matplotlib is only needed to regenerate benchmark plots.
@@ -195,6 +201,7 @@ The core engine is implemented in this repository. No ANN/vector-index libraries
 ## Repository layout
 
 ```
+docs/                 architecture diagram (png/svg) + generator script
 vectorforge/          core library (metrics, store, brute, hnsw, engine, cli)
 tests/                unittest suite
 bench/benchmark.py    reproducible benchmark + plots
