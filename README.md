@@ -46,7 +46,7 @@ For bulk data, `add-batch` reads a `.npy` matrix `(n, dim)` and a text file with
 
 ```bash
 python3 -m vectorforge create big.vf --dim 128 --metric cosine
-python3 -m vectorforge add-batch big.vf --vectors bench/data/vectors.npy --ids bench/data/ids.txt
+python3 -m vectorforge add-batch big.vf --vectors vectors.npy --ids ids.txt
 python3 -m vectorforge build big.vf --M 16 --ef-construction 200 --ef-search 50
 ```
 
