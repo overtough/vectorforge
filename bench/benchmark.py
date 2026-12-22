@@ -330,9 +330,10 @@ def make_plots(out_dir: Path) -> None:
         for name in dict.fromkeys(r["dataset"] for r in sweep_ef):
             rows = [r for r in sweep_ef if r["dataset"] == name]
             ax.plot([r["ann_ms"] for r in rows], [r["recall"] for r in rows], marker="o", label=name)
-            for r in rows:
+            for i, r in enumerate(rows):
+                offset = (4, 4) if i % 2 == 0 else (4, -11)
                 ax.annotate(f"ef={r['ef_search']}", (r["ann_ms"], r["recall"]),
-                            textcoords="offset points", xytext=(4, 4), fontsize=7)
+                            textcoords="offset points", xytext=offset, fontsize=7)
         ax.set_xlabel("ANN query latency (ms)")
         ax.set_ylabel("Recall@10")
         ax.set_title(f"Recall vs latency (n={sweep_ef[0]['n']}, d={sweep_ef[0]['dim']}, cosine)")
@@ -376,9 +377,10 @@ def make_plots(out_dir: Path) -> None:
             rows = sorted(sweep_M, key=lambda r: r["M"])
             ax = axes[0]
             ax.plot([r["index_bytes"] / 1e6 for r in rows], [r["recall"] for r in rows], marker="o", color="tab:blue")
-            for r in rows:
+            for i, r in enumerate(rows):
+                offset = (4, 4) if i % 2 == 0 else (4, -11)
                 ax.annotate(f"M={r['M']}", (r["index_bytes"] / 1e6, r["recall"]),
-                            textcoords="offset points", xytext=(4, 4), fontsize=8)
+                            textcoords="offset points", xytext=offset, fontsize=8)
             ax.set_xlabel("index memory (MB, packed estimate)")
             ax.set_ylabel("Recall@10")
             ax.set_title(f"M sweep (n={sweep_M[0]['n']}, efc={sweep_M[0]['ef_construction']}, ef={sweep_M[0]['ef_search']})")
@@ -387,9 +389,10 @@ def make_plots(out_dir: Path) -> None:
             rows = sorted(sweep_efc, key=lambda r: r["ef_construction"])
             ax = axes[1]
             ax.plot([r["recall"] for r in rows], [r["build_s"] for r in rows], marker="o", color="tab:orange")
-            for r in rows:
+            for i, r in enumerate(rows):
+                offset = (4, 4) if i % 2 == 0 else (4, -11)
                 ax.annotate(f"efc={r['ef_construction']}", (r["recall"], r["build_s"]),
-                            textcoords="offset points", xytext=(4, 4), fontsize=8)
+                            textcoords="offset points", xytext=offset, fontsize=8)
             ax.set_xlabel("Recall@10")
             ax.set_ylabel("HNSW build time (s)")
             ax.set_title(f"ef_construction sweep (n={sweep_efc[0]['n']}, M={sweep_efc[0]['M']}, ef={sweep_efc[0]['ef_search']})")
