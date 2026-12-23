@@ -6,6 +6,7 @@ Examples:
     python -m vectorforge add-batch db.vf --vectors data.npy --ids ids.txt
     python -m vectorforge build db.vf --type hnsw --M 16 --ef-construction 200 --ef-search 50
     python -m vectorforge build db.vf --type ivf --nlist 64 --nprobe 8 --kmeans-iters 20
+    python -m vectorforge build db.vf --type ivf_pq --nlist 64 --nprobe 8 --n-subquantizers 8 --n-centroids 256
     python -m vectorforge search db.vf --vector "[1, 2, 3]" -k 5 [--mode auto|exact|ann]
     python -m vectorforge info db.vf
 """
@@ -94,6 +95,9 @@ def _cmd_build(args) -> int:
         nlist=args.nlist,
         nprobe=args.nprobe,
         kmeans_iters=args.kmeans_iters,
+        n_subquantizers=args.n_subquantizers,
+        n_centroids=args.n_centroids,
+        pq_kmeans_iters=args.pq_kmeans_iters,
     )
     elapsed = time.perf_counter() - started
     engine.save(args.path)
@@ -123,10 +127,12 @@ def _cmd_search(args) -> int:
         mode = "ann" if engine.has_index else "exact"
     if mode == "ann" and not engine.has_index:
         raise ValueError("this database has no ANN index; run 'build' first or use --mode exact")
-    if engine.index_type == "ivf" and args.ef_search is not None:
-        raise ValueError("--ef-search applies only to HNSW indexes; use --nprobe for IVF")
+    if engine.index_type in ("ivf", "ivf_pq") and args.ef_search is not None:
+        raise ValueError(
+            "--ef-search applies only to HNSW indexes; use --nprobe for IVF/IVF-PQ"
+        )
     if engine.index_type == "hnsw" and args.nprobe is not None:
-        raise ValueError("--nprobe applies only to IVF indexes; use --ef-search for HNSW")
+        raise ValueError("--nprobe applies only to IVF/IVF-PQ indexes; use --ef-search for HNSW")
     started = time.perf_counter()
     results = engine.search(
         query,
@@ -202,14 +208,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ids", required=True, help="text file with one id per line")
     p.set_defaults(func=_cmd_add_batch)
 
-    p = sub.add_parser("build", help="build (or rebuild) an ANN index: HNSW or IVF-Flat")
+    p = sub.add_parser("build", help="build (or rebuild) an ANN index: HNSW, IVF-Flat or IVF-PQ")
     p.add_argument("path")
-    p.add_argument("--type", choices=("hnsw", "ivf"), default="hnsw", dest="index_type",
+    p.add_argument("--type", choices=("hnsw", "ivf", "ivf_pq"), default="hnsw", dest="index_type",
                    help="index type (default hnsw)")
     add_hnsw_build_params(p, with_defaults=False)
     p.add_argument("--nlist", type=int, default=None, help="IVF: number of k-means clusters (default 64)")
-    p.add_argument("--nprobe", type=int, default=None, help="IVF: lists probed per query (default 8)")
+    p.add_argument("--nprobe", type=int, default=None, help="IVF/IVF-PQ: lists probed per query (default 8)")
     p.add_argument("--kmeans-iters", type=int, default=None, help="IVF: max Lloyd iterations (default 20)")
+    p.add_argument("--n-subquantizers", type=int, default=None,
+                   help="IVF-PQ: number of PQ subspaces (default 8; must divide dim)")
+    p.add_argument("--n-centroids", type=int, default=None,
+                   help="IVF-PQ: PQ centroids per subspace (default 256)")
+    p.add_argument("--pq-kmeans-iters", type=int, default=None,
+                   help="IVF-PQ: max Lloyd iterations per PQ subspace (default 10)")
     p.set_defaults(func=_cmd_build)
 
     p = sub.add_parser("search", help="search a database")
@@ -218,7 +230,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-k", type=int, default=10)
     p.add_argument("--mode", choices=("auto", "exact", "ann"), default="auto")
     p.add_argument("--ef-search", type=int, default=None, help="HNSW: override search beam width")
-    p.add_argument("--nprobe", type=int, default=None, help="IVF: override number of probed lists")
+    p.add_argument("--nprobe", type=int, default=None, help="IVF/IVF-PQ: override number of probed lists")
     p.set_defaults(func=_cmd_search)
 
     p = sub.add_parser("info", help="show database contents and index parameters")

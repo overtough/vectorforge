@@ -6,6 +6,8 @@ Public API:
     BruteForceIndex   - exact nearest-neighbour search
     HnswIndex         - HNSW approximate nearest-neighbour index
     IvfFlatIndex      - IVF-Flat inverted-file ANN index (k-means from scratch)
+    IvfPqIndex        - IVF-PQ index (coarse IVF + residual Product Quantization)
+    ProductQuantizer  - from-scratch Product Quantization codec
     metrics           - cosine / dot / euclidean implemented in pure Python
 """
 
@@ -13,6 +15,8 @@ from .brute import BruteForceIndex
 from .engine import VectorForge
 from .hnsw import HnswIndex
 from .ivf import IvfFlatIndex
+from .ivfpq import IvfPqIndex
+from .pq import ProductQuantizer
 from .store import DuplicateIDError, VectorStore
 
 __all__ = [
@@ -20,8 +24,10 @@ __all__ = [
     "DuplicateIDError",
     "HnswIndex",
     "IvfFlatIndex",
+    "IvfPqIndex",
+    "ProductQuantizer",
     "VectorForge",
     "VectorStore",
 ]
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

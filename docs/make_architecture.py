@@ -122,7 +122,7 @@ def main() -> None:
     ax.text(
         3,
         93.1,
-        "Vector search built from scratch: exact brute force + HNSW / IVF-Flat · repository module in parentheses",
+        "Vector search built from scratch: exact brute force + HNSW / IVF / IVF-PQ indexes · repository module in parentheses",
         fontsize=10,
         color=MUTED,
         va="top",
@@ -131,7 +131,7 @@ def main() -> None:
     # ------------------------------------------------------------- interfaces
     interfaces = [
         ("CLI  (cli.py)", "python -m vectorforge\ncreate · add · add-batch\nbuild · search · info"),
-        ("Python API / library", "from vectorforge import VectorForge\nembed the engine in your code\nVectorForge · HnswIndex · IvfFlatIndex"),
+        ("Python API / library", "from vectorforge import VectorForge\nembed the engine in your code\nVectorForge · 3 ANN index classes"),
         ("Demo app  (examples/)", "document_search.py\nfrom-scratch TF-IDF vectors\ncosine retrieval with HNSW"),
         ("Benchmarks  (bench/)", "benchmark.py\nscale runs (1k / 10k / 100k)\nef · M · ef_construction sweeps"),
     ]
@@ -149,7 +149,7 @@ def main() -> None:
         94,
         14,
         "VectorForge facade  (engine.py)",
-        "owns VectorStore + BruteForceIndex + optional HnswIndex or IvfFlatIndex   ·   add / add_batch (validated, index in sync)   ·   build_index\n"
+        "owns VectorStore + BruteForceIndex + optional HnswIndex / IvfFlatIndex / IvfPqIndex   ·   add / add_batch (validated, index in sync)   ·   build_index\n"
         "search(query, k, mode='auto' | 'exact' | 'ann', ef_search / nprobe)   ·   save(path) / load(path)   ·   info()",
         FACADE_FC,
         FACADE_FC,
@@ -185,8 +185,8 @@ def main() -> None:
     IVF_FC, IVF_EC = "#e6f5f7", "#1c8796"
     card(
         ax, core_xs[3], core_y, core_w, core_h,
-        "IvfFlatIndex (ivf.py)",
-        "k-means++ quantizer (nlist)\ninverted lists of row ids\nprobe nprobe nearest cells\nexact scan of candidates\nseeded training · incremental insert",
+        "IVF / PQ indexes",
+        "(ivf.py · ivfpq.py · pq.py)\nIVF-Flat: k-means++ cells\nIVF-PQ: residual PQ codes · ADC\nProductQuantizer: subspace codebooks\nincremental encode · seeded training",
         IVF_FC, IVF_EC, title_size=10.2, body_size=7.9,
     )
 
@@ -230,7 +230,7 @@ def main() -> None:
     card(
         ax, 36, fy, 38.0, fh,
         "Persistence  —  single .vf file",
-        "magic 'VFORGE1\\n' + u64 header length + JSON header\n(dim, metric, ids, index type, params, levels, entry point)\nfloat32 vectors (N × d) + index state (HNSW adjacency\nor IVF centroids + labels) · atomic write · validated load",
+        "magic 'VFORGE1\\n' + u64 header length + JSON header\n(dim, metric, ids, index type, params, levels, entry point)\nfloat32 vectors (N × d) + index state (HNSW adjacency,\nIVF centroids+labels, or IVF-PQ codes+codebooks) · atomic write · validated load",
         SUB_FC, "#c2cbd4", title_color=INK, body_color=MUTED,
         title_size=9.6, body_size=7.5, lw=1.0, r=1.2, title_drop=1.4, body_linespacing=1.4,
     )
@@ -245,7 +245,7 @@ def main() -> None:
     # ------------------------------------------------------------------ footer
     ax.text(3, 4.4, "Read as: interfaces → VectorForge facade → core engine → shared foundations.   Arrows = uses / depends on.",
             fontsize=8.6, color=MUTED, style="italic", va="center")
-    ax.text(3, 1.9, "Exact search: BruteForceIndex scores every stored vector.  ANN: HnswIndex (graph) or IvfFlatIndex (k-means lists).  Core algorithms are written from scratch; NumPy evaluates basic linear algebra only.",
+    ax.text(3, 1.9, "Exact: BruteForceIndex full scan.  ANN: HnswIndex (graph), IvfFlatIndex (lists) or IvfPqIndex (compressed codes).  Core algorithms from scratch; NumPy only for basic linear algebra.",
             fontsize=8.6, color=MUTED, style="italic", va="center")
 
     out = Path(__file__).resolve().parent

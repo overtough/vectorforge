@@ -139,6 +139,50 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("--nprobe", err)
 
+    def test_ivf_pq_build_and_search(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "db.vf")
+            code, _, _ = run_cli("create", path, "--dim", "4", "--metric", "cosine")
+            self.assertEqual(code, 0)
+            points = [[1, 0, 0, 0], [0.9, 0.1, 0, 0], [0, 1, 0, 0], [0, 0.9, 0.1, 0], [0, 0, 1, 0]]
+            for i, vec in enumerate(points):
+                code, _, _ = run_cli("add", path, "--id", f"p{i}", "--vector", json.dumps(vec))
+                self.assertEqual(code, 0)
+            code, out, err = run_cli(
+                "build", path, "--type", "ivf_pq",
+                "--nlist", "2", "--nprobe", "2",
+                "--n-subquantizers", "2", "--n-centroids", "4",
+                "--kmeans-iters", "5", "--pq-kmeans-iters", "5",
+            )
+            self.assertEqual(code, 0, err)
+            built = json.loads(out)
+            self.assertEqual(built["built"], "ivf_pq")
+            self.assertEqual(built["n_subquantizers"], 2)
+            self.assertEqual(built["n_centroids"], 4)
+            self.assertEqual(built["clusters"], 2)
+            code, out, _ = run_cli("info", path)
+            info = json.loads(out)
+            self.assertEqual(info["index_type"], "ivf_pq")
+            self.assertEqual(info["index"]["type"], "ivf_pq")
+            code, out, err = run_cli(
+                "search", path, "--vector", "[1, 0, 0, 0]", "-k", "2", "--mode", "ann", "--nprobe", "2"
+            )
+            self.assertEqual(code, 0, err)
+            res = json.loads(out)
+            self.assertEqual(res["index_type"], "ivf_pq")
+            self.assertEqual(res["results"][0]["id"], "p0")
+            code, _, err = run_cli("search", path, "--vector", "[1, 0, 0, 0]", "--mode", "ann", "--ef-search", "5")
+            self.assertEqual(code, 1)
+            self.assertIn("--ef-search", err)
+            # incremental add then search keeps codes/labels in sync
+            code, _, _ = run_cli("add", path, "--id", "p5", "--vector", "[0, 0, 0, 1]")
+            self.assertEqual(code, 0)
+            code, out, _ = run_cli(
+                "search", path, "--vector", "[0, 0, 0, 1]", "-k", "6", "--mode", "ann", "--nprobe", "2"
+            )
+            self.assertEqual(code, 0)
+            self.assertIn("p5", [r["id"] for r in json.loads(out)["results"]])
+
     def test_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             missing = os.path.join(tmp, "missing.vf")

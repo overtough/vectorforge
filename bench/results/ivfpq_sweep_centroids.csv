@@ -1,0 +1,4 @@
+dataset,n,dim,metric,k,queries,index,nlist,clusters,nprobe,n_subquantizers,n_centroids,kmeans_iters,pq_kmeans_iters,data_seed,index_seed,build_s,exact_ms,ann_ms,speedup,recall,vectors_bytes,index_bytes,total_bytes,codes_bytes,codebook_bytes,code_bytes_per_vector,compression_vs_raw_vectors
+gaussian,10000,128,cosine,10,100,ivf_pq,64,64,8,16,16,20,10,42,7,0.102,0.41086,0.2776,1.48,0.085,5120000,330960,5450960,160000,8192,16,32.0
+gaussian,10000,128,cosine,10,100,ivf_pq,64,64,8,16,64,20,10,42,7,0.2449,0.40872,0.28634,1.427,0.141,5120000,355536,5475536,160000,32768,16,32.0
+gaussian,10000,128,cosine,10,100,ivf_pq,64,64,8,16,256,20,10,42,7,0.9058,0.41055,0.2852,1.44,0.212,5120000,453840,5573840,160000,131072,16,32.0

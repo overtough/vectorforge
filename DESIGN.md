@@ -18,8 +18,8 @@ VectorForge is a vector search engine built from scratch for the ACM Student Cha
 The engine is layered so the interfaces stay thin:
 
 - **Interfaces** — `cli.py`, the importable library, the demo app and the benchmark harness all go through `VectorForge`.
-- **Facade** (`engine.py`) — owns `VectorStore`, `BruteForceIndex` and an optional ANN index (`HnswIndex` or `IvfFlatIndex`); routes queries (`exact` / `ann` / `auto`), keeps the active index in sync on inserts, and implements `.vf` save/load.
-- **Core structures** — `VectorStore` owns ids ↔ rows, validation and float32 storage; `BruteForceIndex` is the exact baseline; `HnswIndex` is the layered graph index; `IvfFlatIndex` is the inverted-file index with a k-means coarse quantizer. All three read row vectors from the store.
+- **Facade** (`engine.py`) — owns `VectorStore`, `BruteForceIndex` and an optional ANN index (`HnswIndex`, `IvfFlatIndex` or `IvfPqIndex`); routes queries (`exact` / `ann` / `auto`), keeps the active index in sync on inserts, and implements `.vf` save/load.
+- **Core structures** — `VectorStore` owns ids ↔ rows, validation and float32 storage; `BruteForceIndex` is the exact baseline; `HnswIndex` is the layered graph index; `IvfFlatIndex` is the inverted-file index with a k-means coarse quantizer; `IvfPqIndex` adds residual Product Quantization (`ProductQuantizer`) to IVF. All indexes read row vectors from the store.
 - **Foundations** — `metrics.py` (pure-Python metric definitions), the persistence format, and NumPy used only for basic numerical helpers.
 
 Source of the diagram: [`docs/make_architecture.py`](docs/make_architecture.py) (regenerates `docs/architecture.png` and `.svg`). Editable Mermaid version:
@@ -37,6 +37,8 @@ flowchart TB
     BRUTE["BruteForceIndex · brute.py"]
     HNSW["HnswIndex · hnsw.py"]
     IVF["IvfFlatIndex · ivf.py"]
+    IVFPQ["IvfPqIndex · ivfpq.py"]
+    PQ["ProductQuantizer · pq.py"]
     subgraph FOUND["Foundations"]
         METRICS["metrics.py · pure Python"]
         PERSIST["Persistence · single .vf file"]
@@ -47,12 +49,15 @@ flowchart TB
     ENGINE --> BRUTE
     ENGINE --> HNSW
     ENGINE --> IVF
+    ENGINE --> IVFPQ
     BRUTE --> STORE
     HNSW --> STORE
     IVF --> STORE
+    IVFPQ --> STORE
+    IVFPQ --> PQ
     STORE & BRUTE & HNSW --> METRICS
-    STORE & BRUTE & HNSW & IVF --> NUMPY
-    ENGINE & STORE & HNSW & IVF --> PERSIST
+    STORE & BRUTE & HNSW & IVF & IVFPQ --> NUMPY
+    ENGINE & STORE & HNSW & IVF & IVFPQ --> PERSIST
 ```
 
 ### Repository layout
@@ -65,11 +70,14 @@ flowchart TB
 | `vectorforge/brute.py` | `BruteForceIndex`: exact top-k scan, the correctness baseline |
 | `vectorforge/hnsw.py` | `HnswIndex`: HNSW graph, insertion, search, adjacency serialisation |
 | `vectorforge/ivf.py` | `IvfFlatIndex`: from-scratch k-means++/Lloyd quantizer, inverted lists, probing |
-| `vectorforge/engine.py` | `VectorForge` facade: store + exact + optional HNSW/IVF + single-file save/load |
+| `vectorforge/pq.py` | `ProductQuantizer`: subspace k-means codebooks, encode/reconstruct, ADC lookup tables |
+| `vectorforge/ivfpq.py` | `IvfPqIndex`: IVF-Flat + residual Product Quantization (compressed codes) |
+| `vectorforge/engine.py` | `VectorForge` facade: store + exact + optional HNSW/IVF/IVF-PQ + single-file save/load |
 | `vectorforge/cli.py` | `python -m vectorforge` command-line interface |
-| `tests/` | `unittest` suite (metrics, store, exact search, HNSW, IVF, persistence, CLI) |
+| `tests/` | `unittest` suite (metrics, store, exact search, HNSW, IVF, PQ/IVF-PQ, persistence, CLI) |
 | `bench/benchmark.py` | Reproducible HNSW scale + parameter-sweep benchmarks and plots |
 | `bench/ivf_benchmark.py` | Reproducible IVF-Flat scale + nprobe/nlist sweep benchmarks and plots |
+| `bench/ivfpq_benchmark.py` | Reproducible IVF-PQ scale + nprobe/subquantizer/centroid sweep benchmarks and plots |
 | `bench/results/` | Committed experiment outputs (`*.json`, `*.csv`, `*.png`, `environment.json`) |
 | `examples/document_search.py` | FR10 demo: TF-IDF document retrieval using the engine |
 
@@ -230,30 +238,83 @@ With `nprobe >= nlist` every row is scanned and results (ids, scores and tie ord
 
 `IvfFlatIndex.meta()` stores `{type: "ivf", nlist, clusters, nprobe, kmeans_iters, seed}`. `write_state` appends a `uint32` cluster count, `clusters × dim` float32 centroids, and `count` uint32 labels. `from_state` validates the metadata, cluster count (`0` for an empty store, otherwise `1 ≤ clusters ≤ min(nlist, n)`), centroid finiteness, full byte reads and label ranges, then rebuilds the inverted lists. RNG state is not saved (same caveat as HNSW).
 
+### 6.3 IVF-PQ (`IvfPqIndex`) and Product Quantization (`ProductQuantizer`)
+
+IVF-PQ combines the IVF coarse quantizer with Product Quantization of residuals (standard IVF-PQ with Asymmetric Distance Computation, ADC). It is the compressed, high-memory-saving option in VectorForge.
+
+#### Parameters
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `nlist` | 64 | coarse k-means cells (effective clusters = `min(nlist, n)`) |
+| `nprobe` | 8 | coarse cells probed per query (can extend to collect `k` candidates) |
+| `n_subquantizers` (`M`) | 8 (benchmarks use 16) | number of PQ subspaces; **must divide `dim`** |
+| `n_centroids` (`ksub`) | 256 | codebook centroids per subspace (≤ 65535; codes are `uint8` for ≤256 else `uint16`) |
+| `kmeans_iters` | 20 | max Lloyd iterations for the coarse quantizer |
+| `pq_kmeans_iters` | 10 | max Lloyd iterations per PQ subspace |
+| `seed` | 42 | seed for coarse k-means and subspace k-means (subspace `m` uses `seed + 7919*m`) |
+
+#### Training and encoding
+
+- **Effective space:** for `cosine` the stored rows are L2-normalised (zero rows stay zero) so inner products equal cosine similarity; for `dot`/`euclidean` the raw rows are used.
+- **Coarse quantizer:** `ivf.kmeans` trains up to `min(nlist, n)` centroids on the effective rows and assigns each row a cell label. Rows are grouped into inverted lists.
+- **Residual PQ:** residual `r_i = x_eff_i - centroid[label_i]`. `ProductQuantizer.train` splits the residual dimension into `M` contiguous subspaces of size `dim/M`; each subspace trains its own k-means++/Lloyd codebook with up to `min(n_centroids, n)` centroids (padded with the last trained centroid if fewer are needed; padded entries are never selected by argmin). `encode` assigns each residual subspace a code (argmin squared L2); codes are stored as `(n, M)` `uint8` or `uint16` arrays.
+- **ADC scoring:** `lookup_tables(query_sub, mode)` builds an `(M, n_centroids)` table of squared-L2 distances (`"l2"`) or dot products (`"dot"`) between query subspaces and codebook entries; `apply_tables` sums the table entries selected by a row's codes. `reconstruct(codes)` decodes a code back to an approximate residual. All PQ operations are written here over NumPy matrix products; no quantization library is used.
+- **Empty/small inputs:** an empty store yields an untrained PQ and no centroids; the first incremental insert then trains on the rows present. `n_centroids` may exceed the number of rows without error.
+
+#### Query
+
+1. Validate the query; for `cosine` normalise it (zero query flagged).
+2. Rank coarse centroids by squared L2 distance between the effective query and centroids (consistent with k-means assignment); probe the nearest `nprobe` cells, extending only if fewer than `k` candidates were collected.
+3. For each probed cell `l`, score candidate codes by ADC:
+   - `euclidean`: query residual `q_eff - centroid[l]` with `"l2"` tables → `sqrt(max(0, sum))` returned as the L2 score;
+   - `dot`: `dot(q_eff, centroid[l]) + apply_tables(dot tables for q_eff, codes)`;
+   - `cosine`: same form as dot in the unit-vector space, clamped to [-1, 1]; a zero query scores every candidate 0.0, and stored zero rows score 0.0.
+4. Return Top-K in the metric's direction with deterministic row-order tie-breaking.
+
+#### Incremental insertion
+
+`insert_row(row)` computes the effective vector, finds the nearest existing coarse centroid by squared L2, encodes its residual with the trained PQ, appends the label/code and adds the row id to the cell's list. Centroids/codebooks are not retrained until `build()` is called again; an index built empty trains on the first rows when they arrive.
+
+#### Complexity (d = dimension, M = n_subquantizers, K = n_centroids, k = coarse clusters, N = vectors)
+
+- **Space:** coarse centroids O(k·d) + labels O(N) + inverted-list row ids O(N) + codes O(N·M·itemsize) + codebooks O(M·K·(d/M)) = O(K·d). For N=100k, d=128, M=16, K=256: codes 1.6 MB, codebooks 131 KB, coarse centroids 32 KB, labels 0.4 MB, lists 0.8 MB → index 3.06 MB (vs 1.23 MB IVF-Flat, ~62 MB HNSW). Raw float32 vectors remain in the store (51.2 MB at 100k) for exact search.
+- **Build:** coarse k-means O(kmeans_iters·N·k·d) + PQ training O(pq_kmeans_iters·N·K·d) + encoding O(N·K·d) (matrix products). Measured 11 s at 100k × 128 with `M=16, K=256`.
+- **Query:** O(k·d) centroid ranking + per-probe table construction O(K·d) (L2 tables per cell for Euclidean; dot tables once) + O(nprobe·(N/k)·M) code lookups/ADC, plus selection.
+- **Compression:** `M` bytes/vector for `uint8` codes (e.g. 16 B vs 512 B raw 128-d float32 = 32×) or `2M` for `uint16`.
+
+#### Serialisation
+
+`IvfPqIndex.meta()` stores `{type: "ivf_pq", nlist, clusters, nprobe, n_subquantizers, n_centroids, kmeans_iters, pq_kmeans_iters, seed, code_dtype}`. `write_state` appends a `uint32` cluster count, coarse centroids, uint32 labels, the `(count, M)` codes, and (if non-empty) the PQ codebooks. `from_state` validates metadata, cluster count, centroid finiteness, label ranges, code ranges (`< n_centroids`), code dtype and codebook finiteness, then rebuilds the inverted lists (and the cosine zero-row mask from the store). Empty IVF-PQ files skip the codebook bytes. RNG state is not saved; same caveat as HNSW/IVF-Flat.
+
 ## 7. Persistence (single `.vf` file)
 
 `VectorForge.save(path)` writes atomically (temporary file in the same directory + `os.replace`) and `VectorForge.load(path)` returns a fully reconstructed engine.
 
-All little-endian, format version 2 (`VectorForge.load` still accepts version-1 HNSW-only files):
+All little-endian, format version 3 (`VectorForge.load` still accepts version-1 HNSW-only and version-2 HNSW/IVF files):
 
 1. Magic `VFORGE1\n` (9 bytes).
 2. `uint64` header length.
 3. UTF-8 JSON header:
    ```json
-   {"format": "vectorforge", "version": 2, "dim": 128, "metric": "cosine",
+   {"format": "vectorforge", "version": 3, "dim": 128, "metric": "cosine",
     "count": 10000, "ids": ["v0", "..."],
     "hnsw": null | {"M":16, "ef_construction":200, "ef_search":50, "seed":42,
                     "heuristic":true, "entry_point":123, "max_level":3,
                     "levels":[...]},
     "ivf":  null | {"type":"ivf","nlist":64,"clusters":64,"nprobe":8,
-                    "kmeans_iters":20,"seed":7}}
+                    "kmeans_iters":20,"seed":7},
+    "ivf_pq": null | {"type":"ivf_pq","nlist":64,"clusters":64,"nprobe":8,
+                    "n_subquantizers":16,"n_centroids":256,"kmeans_iters":20,
+                    "pq_kmeans_iters":10,"seed":7,"code_dtype":"uint8"}}
    ```
 4. `count × dim` float32 vectors.
-5. Index state, at most one of the two (both non-null is rejected on load):
+5. Index state, at most one of the three (more than one non-null is rejected on load):
    - `"hnsw"` present: for each node in row order, for each layer `0..levels[node]`, a `uint32` neighbour count followed by that many `uint32` neighbour row ids.
    - `"ivf"` present: a `uint32` cluster count, `clusters × dim` float32 centroids, then `count` `uint32` row → cluster labels.
+   - `"ivf_pq"` present: a `uint32` cluster count, `clusters × dim` float32 coarse centroids, `count` `uint32` labels, `count × n_subquantizers` codes (`uint8` or `uint16`), then (only if non-empty) `n_subquantizers × n_centroids × sub_dim` float32 PQ codebooks.
 
-Load-time validation includes: magic, format/version (`1` or `2`), metric, dim/count/id consistency, unique non-empty ids, finite vectors, full byte reads, at most one index present. HNSW checks: level list length and range, entry point existence and `levels[entry_point] == max_level`, neighbour count bound (`≤ 2M`), neighbour ids in range, no self-links and no duplicates within a list. IVF checks: metadata fields, cluster count (`0` when empty, otherwise `1 ≤ clusters ≤ min(nlist, n)`), cluster-count consistency with metadata, centroid finiteness, label ranges. Corrupt/truncated/foreign files raise `ValueError`. On load the HNSW normalised buffer or the IVF inverted lists are rebuilt from the validated state.
+Load-time validation includes: magic, format/version (`1`, `2` or `3`), metric, dim/count/id consistency, unique non-empty ids, finite vectors, full byte reads, at most one index present. HNSW checks: level list length and range, entry point existence and `levels[entry_point] == max_level`, neighbour count bound (`≤ 2M`), neighbour ids in range, no self-links and no duplicates within a list. IVF checks: metadata fields, cluster count (`0` when empty, otherwise `1 ≤ clusters ≤ min(nlist, n)`), cluster-count consistency with metadata, centroid finiteness, label ranges. IVF-PQ additionally checks metadata fields, cluster-count consistency, centroid finiteness, label ranges, code dtype and code ranges (`< n_centroids`), and PQ codebook finiteness/shape. Corrupt/truncated/foreign files raise `ValueError`. On load the HNSW normalised buffer, IVF inverted lists, or IVF-PQ inverted lists (and cosine zero-row mask from the store) are rebuilt from the validated state.
 
 `VectorStore.save/load` use an analogous standalone format with magic `VFSTORE1\n`. Neither format has a checksum yet (see §11).
 
@@ -271,6 +332,8 @@ engine.build_index()                       # HNSW (default)
 engine.search_ann([1, 0, 0], k=2)          # HNSW search
 engine.build_index("ivf", nlist=64, nprobe=8, kmeans_iters=20)  # IVF-Flat replaces it
 engine.search_ann([1, 0, 0], k=2, nprobe=4) # IVF search (probe override)
+engine.build_index("ivf_pq", nlist=64, nprobe=8, n_subquantizers=8, n_centroids=256)  # IVF-PQ replaces it
+engine.search_ann([1, 0, 0], k=2, nprobe=4) # IVF-PQ search
 engine.search([1, 0, 0], k=2, mode="auto") # ANN if built, else exact
 engine.save("db.vf"); loaded = VectorForge.load("db.vf")
 ```
@@ -281,17 +344,18 @@ engine.save("db.vf"); loaded = VectorForge.load("db.vf")
 create   db.vf --dim 128 --metric cosine [--M 16 --ef-construction 200 --ef-search 50 --seed 42]
 add      db.vf --id a --vector "[1, 2, 3]"
 add-batch db.vf --vectors data.npy --ids ids.txt
-build    db.vf [--type hnsw|ivf] [--M 16 --ef-construction 200 --ef-search 50 --seed 42]
+build    db.vf [--type hnsw|ivf|ivf_pq] [--M 16 --ef-construction 200 --ef-search 50 --seed 42]
          [--nlist 64 --nprobe 8 --kmeans-iters 20]
+         [--n-subquantizers 8 --n-centroids 256 --pq-kmeans-iters 10]
 search   db.vf --vector "[1, 2, 3]" [-k 10] [--mode auto|exact|ann] [--ef-search N] [--nprobe N]
 info     db.vf
 ```
 
-Output is JSON (one object per invocation); errors go to stderr with exit code 1. `create` refuses to overwrite an existing file. Adding to an indexed database updates the active index incrementally (HNSW graph or IVF lists) and persists it. `--ef-search` is accepted only for HNSW indexes and `--nprobe` only for IVF indexes; mismatches are rejected with an explanatory error.
+Output is JSON (one object per invocation); errors go to stderr with exit code 1. `create` refuses to overwrite an existing file. Adding to an indexed database updates the active index incrementally (HNSW graph, IVF lists, or IVF-PQ labels/codes) and persists it. `--ef-search` is accepted only for HNSW indexes and `--nprobe` only for IVF/IVF-PQ indexes; mismatches are rejected with an explanatory error. For IVF-PQ, `dim` must be divisible by `n_subquantizers`.
 
 ## 9. Benchmarks
 
-Benchmark harnesses: `bench/benchmark.py` (HNSW) and `bench/ivf_benchmark.py` (IVF-Flat); raw outputs and plots in `bench/results/`. Everything is synthetic and seeded, so the runs are fully reproducible offline.
+Benchmark harnesses: `bench/benchmark.py` (HNSW), `bench/ivf_benchmark.py` (IVF-Flat) and `bench/ivfpq_benchmark.py` (IVF-PQ / PQ); raw outputs and plots in `bench/results/`. Everything is synthetic and seeded, so the runs are fully reproducible offline.
 
 ### Protocol
 
@@ -433,9 +497,70 @@ Index memory is centroids + labels + inverted-list row ids; total adds the float
 - **`nlist` trade-off:** with `nprobe` fixed at 8 on gaussian, more cells make each scan smaller (latency 0.426 → 0.093 ms) but probe a smaller fraction of cells (recall 0.727 → 0.257), while build time and index memory grow. `nlist` and `nprobe` therefore trade recall against latency/build/memory in opposite directions.
 - **Cross-algorithm picture at 100k (cosine):** HNSW gives 0.735 ms at 0.932 recall on clustered and 1.48 ms at 0.309 recall on gaussian; IVF at `nprobe=8` gives 1.75 ms at 1.000 recall on clustered and 1.78 ms at 0.370 recall on gaussian. IVF's defaults are far cheaper to construct; HNSW's parameter sweeps reach higher Gaussian recall at 10k. Timing caveats from above apply; recall values are deterministic.
 
+### IVF-PQ benchmarks (`bench/ivfpq_benchmark.py`)
+
+Same protocol as above (cosine, 128-d, K=10, 100 queries, 5-query warm-up, data seed 42, index seed 7), main IVF-PQ config: `nlist=64`, `nprobe=8`, `n_subquantizers=16`, `n_centroids=256`, `kmeans_iters=20`, `pq_kmeans_iters=10`. Run: `python3 -m bench.ivfpq_benchmark` (~35 s). Outputs: `bench/results/ivfpq_scale.{json,csv}`, `ivfpq_sweep_nprobe.{json,csv}`, `ivfpq_sweep_subquantizers.{json,csv}`, `ivfpq_sweep_centroids.{json,csv}`, and `ivfpq_*.png`.
+
+#### IVF-PQ scale (`nlist=64`, `nprobe=8`, `n_subquantizers=16`, `n_centroids=256`)
+
+| Dataset | N | Build (s) | Exact (ms/q) | IVF-PQ (ms/q) | Speedup | Recall@10 | Index (MB) | Codes/vec | Compression | Total (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| clustered | 1,000 | 0.12 | 0.059 | 0.195 | 0.30× | 0.758 | 0.19 | 16 B | 32× | 0.70 |
+| clustered | 10,000 | 0.89 | 0.407 | 0.294 | 1.38× | 0.165 | 0.45 | 16 B | 32× | 5.57 |
+| clustered | 100,000 | 11.07 | 4.876 | 1.466 | 3.33× | 0.022 | 3.06 | 16 B | 32× | 54.26 |
+| gaussian | 1,000 | 0.11 | 0.057 | 0.188 | 0.30× | 0.347 | 0.19 | 16 B | 32× | 0.70 |
+| gaussian | 10,000 | 0.88 | 0.407 | 0.289 | 1.41× | 0.212 | 0.45 | 16 B | 32× | 5.57 |
+| gaussian | 100,000 | 10.88 | 4.933 | 1.213 | 4.07× | 0.151 | 3.06 | 16 B | 32× | 54.26 |
+
+Index memory = coarse centroids + labels + inverted-list row ids + PQ codes + codebooks. At 100k: codes 1.6 MB, codebooks 131 KB, coarse centroids 32 KB, labels 0.4 MB, lists 0.8 MB (index 3.06 MB). "Total" adds the full float32 store (51.2 MB), which the engine keeps for exact search and for a future exact-reranking pass. Compression compares M=16 bytes of code per 128-d vector with 512 bytes of float32 raw vector.
+
+#### IVF-PQ `nprobe` sweep (N=10,000, `nlist=64`, `n_subquantizers=16`, `n_centroids=256`)
+
+| `nprobe` | clustered recall | clustered ms | speedup | gaussian recall | gaussian ms | speedup |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.164 | 0.068 | 5.99× | 0.082 | 0.067 | 6.06× |
+| 2 | 0.165 | 0.101 | 4.02× | 0.114 | 0.098 | 4.15× |
+| 4 | 0.165 | 0.166 | 2.46× | 0.151 | 0.158 | 2.57× |
+| 8 | 0.165 | 0.290 | 1.41× | 0.212 | 0.283 | 1.44× |
+| 16 | 0.165 | 0.549 | 0.74× | 0.264 | 0.549 | 0.74× |
+| 32 | 0.165 | 1.108 | 0.37× | 0.305 | 1.129 | 0.36× |
+| 64 | 0.165 | 2.385 | 0.17× | 0.321 | 2.430 | 0.17× |
+
+#### IVF-PQ capacity sweeps (gaussian, N=10,000, `nprobe=8`)
+
+`n_subquantizers` sweep (`n_centroids=256`):
+
+| M | Codes/vec | Compression | Build (s) | PQ (ms) | Recall@10 | Codes (KB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 8 B | 64× | 0.46 | 0.221 | 0.110 | 80 |
+| 16 | 16 B | 32× | 0.88 | 0.284 | 0.212 | 160 |
+| 32 | 32 B | 16× | 1.75 | 0.437 | 0.327 | 320 |
+
+`n_centroids` sweep (`n_subquantizers=16`):
+
+| `n_centroids` | Codebook (KB) | Build (s) | PQ (ms) | Recall@10 |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 8.2 | 0.10 | 0.278 | 0.085 |
+| 64 | 32.8 | 0.24 | 0.286 | 0.141 |
+| 256 | 131.1 | 0.91 | 0.285 | 0.212 |
+
+![IVF-PQ recall vs latency](bench/results/ivfpq_recall_vs_latency.png)
+
+![IVF-PQ scaling](bench/results/ivfpq_scaling.png)
+
+![IVF-PQ sweeps](bench/results/ivfpq_sweeps.png)
+
+#### Interpretation
+
+- **Compression vs recall.** With 16-byte codes (32× smaller than float32 vectors) the index is 3.06 MB at 100k (vs 1.23 MB IVF-Flat and ~62 MB HNSW) and builds in ~11 s (vs 112–209 s HNSW). Pure ADC recall is much lower: gaussian 0.212 at 10k / 0.151 at 100k; clustered 0.758 at 1k → 0.165 at 10k → 0.022 at 100k.
+- **Why clustered data collapses:** k-means recovers the true clusters, but within-cluster top-10 margins shrink as the cluster population grows; PQ quantization error swamps them. Extra probes do not help at 10k clustered (recall flat 0.165 for `nprobe=2..64`) — the bottleneck is code error, not missed cells. Gaussian recall rises with `nprobe` (0.082→0.321) and with capacity (`M` 8→32: 0.110→0.327; `n_centroids` 16→256: 0.085→0.212), each at more build time, memory and latency.
+- **Memory accounting caveat:** the index's compressed state is tiny, but `VectorStore` still retains raw float32 rows (needed for exact search), so total memory in the table includes 51.2 MB at 100k. A deployment that relies solely on IVF-PQ could drop raw vectors after building; a future exact-reranking pass would instead use them deliberately.
+- **Latency:** at 100k, IVF-PQ is 1.21–1.47 ms (3.3–4.1× faster than exact). Higher `nprobe` on gaussian buys recall only to 0.321 at 2.4 ms (slower than exact at 10k); `nprobe=8` is a reasonable default.
+- **Next improvement:** exact reranking of top ADC candidates (using the stored raw vectors) is not implemented; capacity sweeps show that more PQ subspaces/centroids raise recall at modest index-memory cost and should be the first tuning knob.
+
 ## 10. Correctness evidence
 
-- `tests/` (77 tests, stdlib `unittest`): metrics vs hand-computed values, zero-vector cosine, dimension mismatches; store validation, duplicate ids, atomic batches, capacity growth, save/load and corruption; brute force against the pure-Python reference for all metrics, ordering, ties, k edge cases, zero query; HNSW recall ≥ 0.95 against brute force on clustered data for all metrics, self-query top-1, determinism, incremental insert, k/ef edge cases, parameter validation, heuristic on/off; IVF probe-all identical to exact for all metrics, recall with few probes, self-query top-1, effective-cluster clamping (`nlist > n`), k/nprobe edge cases, empty build then incremental insert, incremental add/add_batch, determinism (centroids/labels/results), duplicates and zero vectors, direct k-means determinism, parameter/query validation, metadata/memory; persistence round-trip with HNSW/IVF/no index, version-1 HNSW compatibility, continued insertion after load, index-type switching, truncation corruption; CLI workflow end-to-end for HNSW and IVF including subprocess entry point.
+- `tests/` (97 tests, stdlib `unittest`): metrics vs hand-computed values, zero-vector cosine, dimension mismatches; store validation, duplicate ids, atomic batches, capacity growth, save/load and corruption; brute force against the pure-Python reference for all metrics, ordering, ties, k edge cases, zero query; HNSW recall ≥ 0.95 against brute force on clustered data for all metrics, self-query top-1, determinism, incremental insert, k/ef edge cases, parameter validation, heuristic on/off; IVF probe-all identical to exact for all metrics, recall with few probes, self-query top-1, effective-cluster clamping (`nlist > n`), k/nprobe edge cases, empty build then incremental insert, incremental add/add_batch, determinism (centroids/labels/results), duplicates and zero vectors, direct k-means determinism, parameter/query validation, metadata/memory; PQ codebook training/encoding/reconstruction, ADC lookup-table and sum correctness, determinism, padded codebooks when n < centroids, `uint16` codes (>256 centroids), PQ binary serialisation; IVF-PQ exact ids/scores when residuals are representable (all metrics), high-capacity recall ≥ 0.9 (all metrics), ADC score vs decoded-vector consistency, k/nprobe/query edges, zero-vector cosine rules, empty build + incremental insert, incremental add/add_batch, determinism, parameter/type validation; persistence round-trips for HNSW/IVF/IVF-PQ and empty IVF-PQ, version-1 and version-2 compatibility, continued insertion after load, index-type switching, truncation corruption; CLI workflow end-to-end for HNSW, IVF and IVF-PQ including subprocess entry point.
 - Run: `python -m unittest discover -s tests -v`.
 
 ## 11. Limitations and future work
@@ -443,10 +568,11 @@ Index memory is centroids + labels + inverted-list row ids; total adds the float
 - **No deletion yet.** Store is append-only (needed for stable HNSW row ids). Dynamic deletion would need tombstones + result filtering + neighbour re-linking, and periodic compaction.
 - **HNSW is pure Python.** Distance evaluation is vectorised (cosine pre-normalisation + batched neighbour expansion), but heap/graph work stays in Python, while the exact baseline is one BLAS call. HNSW only starts winning at larger N (see results). A Cython/C/C++ extension, or storing normalized vectors in place of raw rows for cosine (avoiding the extra buffer), are natural next optimisations.
 - **IVF-Flat caveats.** k-means++/Lloyd trains on all vectors (no sampling) and `_update` builds a dense `k × n` indicator matrix, which is fine for 100k × 128 but scales poorly to 10M+ vectors or thousands of clusters. Incremental inserts assign to existing cells without retraining, so distribution shift requires a rebuild. High recall on isotropic Gaussian data needs a large `nprobe`.
+- **IVF-PQ caveats.** Pure ADC (no exact reranking) is lossy: at the main config (16-byte codes, 32× compression) recall is low on tight clustered data (0.758 at 1k → 0.165 at 10k → 0.022 at 100k) and modest on Gaussian (0.151 at 100k); raising `n_subquantizers`/`n_centroids`/`nprobe` helps but costs memory, build time and latency. `n_subquantizers` must divide `dim`, incremental inserts do not retrain coarse/PQ codebooks, and k-means training uses dense `k × n` indicator matrices per subspace (same scaling caveat as IVF). Raw float32 vectors remain in `VectorStore` for exact search, so total memory still includes them. Exact reranking of top ADC candidates is not implemented.
 - **No checksum in the file format.** Validation catches structural corruption and truncation, not silent bit flips in vectors.
 - **RNG state not persisted**, so post-load incremental insertion is deterministic from the seed but not identical to continuing an unsaved process.
 - **Ties / duplicate vectors:** ANN may return a different subset/order of tied results than exact search.
 - **Single-process, in-memory; CPU only.** No concurrency, mmap, SIMD hand-tuning, or GPU.
-- **Brownie points:** implemented — multiple ANN algorithms (HNSW + IVF-Flat, both from scratch) and incremental insertion (dynamic insertion; deletion still missing), plus a measured original optimisation (cosine pre-normalisation + batched neighbour distances, §9 ablation). Not yet implemented: LSH / PQ / IVF-PQ, multithreaded queries, SQ/PQ compression, metadata filtering, dynamic deletion, interactive visualisation, 1M+ benchmark. Priorities next: PQ / IVF-PQ and deletion, then metadata filtering and a real-world embedding dataset.
+- **Brownie points:** implemented — multiple ANN algorithms (HNSW + IVF-Flat + IVF-PQ, all from scratch), incremental insertion (dynamic insertion; deletion still missing), vector compression & quantization (Product Quantization + IVF-PQ), and a measured original optimisation (cosine pre-normalisation + batched neighbour distances, §9 ablation). Not yet implemented: LSH, SQ/scalar quantization, IVF-PQ exact reranking, multithreaded queries, metadata filtering, dynamic deletion, interactive visualisation, 1M+ benchmark. Priorities next: deletion + metadata filtering, IVF-PQ reranking, and a real-world embedding dataset.
 - **Dataset scope:** synthetic clustered and Gaussian benchmarks only; no real-world embedding dataset yet (planned: a small real corpus with pretrained embeddings for the demo).
 - **Demo video** is still to be recorded and linked in the README (deadline 20 Jan 2027).
