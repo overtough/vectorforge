@@ -1,8 +1,10 @@
 # VectorForge
 
-A vector search engine built from scratch — exact brute-force search plus three approximate nearest-neighbour indexes (**HNSW**, **IVF-Flat** and **IVF-PQ** with Product Quantization compression), with Cosine, Euclidean and Dot-Product metrics written by hand, a Python library, a JSON CLI, single-file persistence, reproducible benchmarks, and a small document-retrieval demo.
+A vector search engine built from scratch in Python — a personal project for exploring how vector indexes work under the hood.
 
-Built for the ACM Student Chapter IIT Roorkee **VectorForge** problem statement. See [DESIGN.md](DESIGN.md) for architecture, algorithms, complexity and experiment analysis.
+It stores float32 vectors with unique ids and configurable dimensions, implements Cosine, Euclidean and Dot-Product metrics in pure Python, answers exact Top-K queries with a brute-force scan, and adds three from-scratch approximate indexes: **HNSW**, **IVF-Flat**, and **IVF-PQ** (Product Quantization with ADC). Everything is usable as a Python library or JSON CLI, persists to a single `.vf` file, and is backed by 97 tests and reproducible benchmarks.
+
+NumPy is used only as a basic numerical helper; the metrics, k-means, graph search, Product Quantization and persistence format are implemented in this repository. See [DESIGN.md](DESIGN.md) for architecture, complexity, file format, benchmark methodology and limitations.
 
 ---
 
@@ -300,7 +302,7 @@ IVF-PQ index memory = coarse centroids + labels + inverted-list row ids + PQ cod
 - **Latency:** at 100k IVF-PQ is 1.21–1.47 ms (3.3–4.1× faster than exact); at 10k it is 1.4× faster at nprobe=8. Higher nprobe increases recall on gaussian but quickly exceeds exact-search latency in pure Python.
 - **Next improvement:** exact reranking of the top ADC candidates (raw vectors are still in the store) would raise recall substantially at low latency cost; not implemented yet. At default settings IVF-PQ is best treated as a high-compression, lower-recall option.
 
-## Demo application (FR10)
+## Demo application
 
 ```bash
 python3 examples/document_search.py
@@ -309,27 +311,13 @@ python3 examples/document_search.py --query "bread baking with yeast" --k 3
 
 Indexes a built-in 16-document corpus using from-scratch TF-IDF vectors (135 dimensions in the default corpus), builds an HNSW index and answers cosine-similarity queries, printing exact-recall@k next to the returned results. It runs offline with no model downloads; zero-score ties can be ordered differently by HNSW than by exact search.
 
-## Requirements coverage
+## Engineering highlights
 
-| ID | Requirement | Status | Where |
-| --- | --- | --- | --- |
-| FR1 | Store vectors with unique ids and configurable dimensions | Done | `store.py` (`VectorStore`), tests |
-| FR2 | Cosine / Euclidean / Dot Product from scratch | Done | `metrics.py` (pure Python) |
-| FR3 | Brute-force nearest-neighbour search | Done | `brute.py` (`BruteForceIndex`) |
-| FR4 | At least one ANN algorithm from scratch | Done — three: HNSW, IVF-Flat, IVF-PQ | `hnsw.py`, `ivf.py`, `ivfpq.py` (+ `pq.py`) |
-| FR5 | Configurable Top-K retrieval | Done | `k`, `ef_search` / `nprobe` in search APIs |
-| FR6 | Bulk insertion and index construction | Done | `add_batch`, `build_index`, incremental `add` |
-| FR7 | Save and load indexes from disk | Done | `engine.py` + `hnsw.py` / `ivf.py` / `ivfpq.py`, `.vf` / `.vfstore` |
-| FR8 | CLI, API, library, or web interface | Done | Python API + `cli.py` |
-| FR9 | Benchmark ANN against brute force | Done | `bench/benchmark.py`, `bench/ivf_benchmark.py`, `bench/ivfpq_benchmark.py`, `bench/results/` |
-| FR10 | Practical application demo | Done (v0) | `examples/document_search.py` |
-
-### Extras (brownie points progress)
-
-- **Multiple ANN algorithms** — HNSW, IVF-Flat and IVF-PQ, all from scratch, benchmarked side by side (`bench/results/ivf_*`, `ivfpq_*`).
-- **Vector compression & quantization** — from-scratch Product Quantization with subspace codebooks and IVF-PQ (`vectorforge/pq.py`, `vectorforge/ivfpq.py`), benchmarked with capacity sweeps (`bench/results/ivfpq_sweep_*`).
-- **Dynamic insertion** — incremental `add` / `add_batch` updates an HNSW graph or IVF lists without rebuilding. Deletion is not implemented yet.
-- **Original optimisation with ablation evidence** — cosine row pre-normalisation and batched neighbour-distance evaluation; baseline results are committed under `bench/ablation/`.
+- **Three ANN indexes from scratch** — HNSW, IVF-Flat and IVF-PQ, all benchmarked side by side (`bench/results/ivf_*`, `ivfpq_*`).
+- **Compression & quantization** — from-scratch Product Quantization with subspace codebooks and residual IVF-PQ encoding, benchmarked with capacity sweeps (`bench/results/ivfpq_sweep_*`).
+- **Incremental insertion** — `add` / `add_batch` update an existing HNSW graph, IVF lists or IVF-PQ codes without rebuilding.
+- **Measured optimisation with ablation** — cosine row pre-normalisation and batched neighbour-distance evaluation; baseline results are committed under `bench/ablation/`.
+- **Persistence and interfaces** — validated single-file `.vf` format, Python library, JSON CLI, and a small retrieval demo.
 
 ### From-scratch boundary
 
@@ -358,9 +346,5 @@ README.md             this file
 - IVF-PQ's pure ADC search is lossy: on tight clustered data within-cluster margins are smaller than PQ quantization error, so recall is low at defaults (0.022 at 100k clustered); raising `n_subquantizers`/`n_centroids`/`nprobe` helps but costs memory/build/latency. Exact reranking of top candidates is not implemented yet. Raw float32 vectors remain in the store (needed for exact search), so total memory still includes them.
 - High-dimensional isotropic Gaussian data is intrinsically hard for both indexes; HNSW recall is low at 100k with M=16/ef=100 and improves with larger M/ef (see sweeps); IVF improves with larger `nprobe` or smaller `nlist`.
 - Squared L2 is used internally for ordering; returned Euclidean scores are true L2 distances.
-- No deletion, metadata filtering, PQ/SQ quantization, multithreading or real-world embedding dataset yet.
-- Demo video to be recorded (≤ 10 min) and linked here before submission; repository must be public.
-
-## Submission reminder
-
-Before the **20 January 2027** deadline verify: GitHub repo is public; `README.md` includes the demo-video link (publicly accessible without requesting permission, ≤ 10 minutes); benchmarks/results and tests reproduce from a fresh clone; `DESIGN.md` matches the implementation.
+- No deletion, metadata filtering, scalar quantization, multithreading or pretrained-embedding demo yet.
+- Future ideas: exact reranking for IVF-PQ, a semantic-search demo with sentence embeddings, a small interactive UI, deletion + metadata filters, native-extension hot paths, and a 1M+ benchmark.

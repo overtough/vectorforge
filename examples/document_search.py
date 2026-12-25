@@ -1,4 +1,4 @@
-"""FR10 demo: small document retrieval application built on VectorForge.
+"""Document retrieval demo: small application built on VectorForge.
 
 Documents are embedded with a from-scratch TF-IDF vectorizer (pure Python),
 indexed with HNSW, and queried with cosine similarity.  No external embedding

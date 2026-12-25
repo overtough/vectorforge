@@ -1,6 +1,6 @@
 # VectorForge — Design & Engineering Notes
 
-VectorForge is a vector search engine built from scratch for the ACM Student Chapter IIT Roorkee problem statement. It stores vectors with unique string identifiers, computes Cosine / Dot / Euclidean metrics itself, answers exact queries by brute-force scan, and accelerates queries with an HNSW approximate index built on top of the same storage. Everything is importable as a Python library or usable from a command line; indexes round-trip through a single binary file.
+VectorForge is a vector search engine built from scratch in Python, created as a personal project to explore exact and approximate nearest-neighbour search. It stores vectors with unique string identifiers, computes Cosine / Dot / Euclidean metrics itself, answers exact queries by brute-force scan, and accelerates queries with three from-scratch ANN indexes — HNSW, IVF-Flat, and IVF-PQ (Product Quantization). Everything is importable as a Python library or usable from a command line; indexes round-trip through a single binary file.
 
 ---
 
@@ -79,7 +79,7 @@ flowchart TB
 | `bench/ivf_benchmark.py` | Reproducible IVF-Flat scale + nprobe/nlist sweep benchmarks and plots |
 | `bench/ivfpq_benchmark.py` | Reproducible IVF-PQ scale + nprobe/subquantizer/centroid sweep benchmarks and plots |
 | `bench/results/` | Committed experiment outputs (`*.json`, `*.csv`, `*.png`, `environment.json`) |
-| `examples/document_search.py` | FR10 demo: TF-IDF document retrieval using the engine |
+| `examples/document_search.py` | Document-retrieval demo: TF-IDF vectors + HNSW cosine search |
 
 ## 3. Data model and API conventions
 
@@ -573,6 +573,5 @@ Index memory = coarse centroids + labels + inverted-list row ids + PQ codes + co
 - **RNG state not persisted**, so post-load incremental insertion is deterministic from the seed but not identical to continuing an unsaved process.
 - **Ties / duplicate vectors:** ANN may return a different subset/order of tied results than exact search.
 - **Single-process, in-memory; CPU only.** No concurrency, mmap, SIMD hand-tuning, or GPU.
-- **Brownie points:** implemented — multiple ANN algorithms (HNSW + IVF-Flat + IVF-PQ, all from scratch), incremental insertion (dynamic insertion; deletion still missing), vector compression & quantization (Product Quantization + IVF-PQ), and a measured original optimisation (cosine pre-normalisation + batched neighbour distances, §9 ablation). Not yet implemented: LSH, SQ/scalar quantization, IVF-PQ exact reranking, multithreaded queries, metadata filtering, dynamic deletion, interactive visualisation, 1M+ benchmark. Priorities next: deletion + metadata filtering, IVF-PQ reranking, and a real-world embedding dataset.
-- **Dataset scope:** synthetic clustered and Gaussian benchmarks only; no real-world embedding dataset yet (planned: a small real corpus with pretrained embeddings for the demo).
-- **Demo video** is still to be recorded and linked in the README (deadline 20 Jan 2027).
+- **Feature status:** implemented — three ANN indexes (HNSW, IVF-Flat, IVF-PQ), incremental insertion (deletion still missing), Product Quantization compression, and a measured optimisation with ablation. Not yet: LSH, scalar quantization, IVF-PQ exact reranking, multithreaded queries, metadata filtering, dynamic deletion, interactive visualisation, 1M+ benchmark, pretrained-embedding demo.
+- **Dataset scope:** benchmarks use synthetic clustered and Gaussian data; the demo uses a small TF-IDF corpus. A pretrained sentence-embedding demo is a natural next step.
