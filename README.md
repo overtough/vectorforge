@@ -1,5 +1,7 @@
 # VectorForge
 
+[![tests](https://github.com/overtough/vectorforge/actions/workflows/tests.yml/badge.svg)](https://github.com/overtough/vectorforge/actions/workflows/tests.yml)
+
 A vector search engine built from scratch in Python — a personal project for exploring how vector indexes work under the hood.
 
 It stores float32 vectors with unique ids and configurable dimensions, implements Cosine, Euclidean and Dot-Product metrics in pure Python, answers exact Top-K queries with a brute-force scan, and adds three from-scratch approximate indexes: **HNSW**, **IVF-Flat**, and **IVF-PQ** (Product Quantization with ADC). Everything is usable as a Python library or JSON CLI, persists to a single `.vf` file, and is backed by 97 tests and reproducible benchmarks.
