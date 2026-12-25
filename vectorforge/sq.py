@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import _native
 from .brute import select_top_k, validate_k
 from .metrics import HIGHER_IS_BETTER
 from .store import VectorStore, as_vector, filter_predicate
@@ -289,18 +290,30 @@ class SqIndex:
         if len(rows) == 0:
             return []
         q64 = q.astype(np.float64)
-        unpacked = self.quantizer.unpack_codes(self.codes[rows])
         table = self.quantizer.level_values()  # (dim, levels) reconstructed values
-        dims = np.arange(self.dim)[None, :]
         metric = self.store.metric
+        codes_rows = self.codes[rows]
         if metric == "euclidean":
             diff = q64[:, None] - table
-            squared = diff * diff
-            sq = squared[dims, unpacked].sum(axis=1)
-            scores = np.sqrt(np.maximum(sq, 0.0))
+            tables = np.ascontiguousarray(diff * diff, dtype=np.float64)
+            gathered = _native.sq_gather(tables, codes_rows, self.bits, self.dim)
+            if gathered is not None:
+                scores = np.sqrt(np.maximum(gathered, 0.0))
+            else:
+                unpacked = self.quantizer.unpack_codes(codes_rows)
+                dims = np.arange(self.dim)[None, :]
+                sq = tables[dims, unpacked].sum(axis=1)
+                scores = np.sqrt(np.maximum(sq, 0.0))
         else:
             dot_table = q64[:, None] * table
-            dots = dot_table[dims, unpacked].sum(axis=1)
+            tables = np.ascontiguousarray(dot_table, dtype=np.float64)
+            gathered = _native.sq_gather(tables, codes_rows, self.bits, self.dim)
+            if gathered is not None:
+                dots = gathered
+            else:
+                unpacked = self.quantizer.unpack_codes(codes_rows)
+                dims = np.arange(self.dim)[None, :]
+                dots = tables[dims, unpacked].sum(axis=1)
             if metric == "dot":
                 scores = dots
             else:

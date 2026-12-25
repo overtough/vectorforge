@@ -286,11 +286,9 @@ class IvfPqIndex:
         else:
             tables = self.pq.lookup_tables(q_eff, "dot")
             coarse = (self.centroids @ q_eff).astype(np.float64)
-            for label in probed:
-                mask = labels_c == label
-                if not np.any(mask):
-                    continue
-                scores[mask] = float(coarse[label]) + self.pq.apply_tables(tables, codes_c[mask])
+            # Cosine/dot residuals share the query table; look up every
+            # candidate in one batch, then add the coarse centroid term.
+            scores = coarse[labels_c] + self.pq.apply_tables(tables, codes_c)
             if metric == "cosine":
                 scores = np.clip(scores, -1.0, 1.0)
                 if zero_query:
@@ -301,7 +299,10 @@ class IvfPqIndex:
         if rerank > 0:
             shortlist = select_top_k(scores, needed, higher)
             rows = candidates[shortlist]
-            exact_scores = score_vectors(self.store.vectors[rows], q, metric)
+            norms = self.store.row_norms()[rows] if metric == "cosine" else None
+            exact_scores = score_vectors(
+                self.store.vectors[rows], q, metric, norms=norms
+            )
             chosen = select_top_k(exact_scores, k, higher)
             return [
                 (self.store.id_at(int(rows[i])), float(exact_scores[i])) for i in chosen

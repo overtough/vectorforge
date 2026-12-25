@@ -5,3 +5,6 @@ __pycache__/
 .DS_Store
 bench/data/
 .agents/
+
+# Optional compiled native helper artifact (build with python3 -m vectorforge._native_build)
+vectorforge/_native_build/

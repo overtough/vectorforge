@@ -260,7 +260,12 @@ class IvfFlatIndex:
         if len(collected) == 0:
             return []
         candidates = np.sort(collected)
-        scores = score_vectors(self.store.vectors[candidates], q, self.store.metric)
+        norms = None
+        if self.store.metric == "cosine":
+            norms = self.store.row_norms()[candidates]
+        scores = score_vectors(
+            self.store.vectors[candidates], q, self.store.metric, norms=norms
+        )
         chosen = select_top_k(scores, k, higher)
         return [(self.store.id_at(int(candidates[i])), float(scores[i])) for i in chosen]
 

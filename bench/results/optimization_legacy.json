@@ -1,0 +1,362 @@
+[
+  {
+    "dataset": "clustered",
+    "n": 10000,
+    "method": "exact_cosine",
+    "config": "metric=cosine",
+    "build_s": 0.0,
+    "per_query_ms": 0.53866,
+    "per_query_ms_min": 0.53866,
+    "per_query_ms_max": 0.53866
+  },
+  {
+    "dataset": "clustered",
+    "n": 10000,
+    "method": "exact_dot",
+    "config": "metric=dot",
+    "build_s": 0.0,
+    "per_query_ms": 0.243,
+    "per_query_ms_min": 0.243,
+    "per_query_ms_max": 0.243
+  },
+  {
+    "dataset": "clustered",
+    "n": 10000,
+    "method": "exact_euclidean",
+    "config": "metric=euclidean",
+    "build_s": 0.0,
+    "per_query_ms": 0.47308,
+    "per_query_ms_min": 0.47308,
+    "per_query_ms_max": 0.47308
+  },
+  {
+    "dataset": "clustered",
+    "n": 10000,
+    "method": "ivf",
+    "config": "nlist=64,nprobe=8,kmeans_iters=20",
+    "build_s": 0.01282,
+    "per_query_ms": 0.13479,
+    "per_query_ms_min": 0.13479,
+    "per_query_ms_max": 0.13479
+  },
+  {
+    "dataset": "clustered",
+    "n": 10000,
+    "method": "ivf_pq_adc",
+    "config": "nlist=64,nprobe=8,n_subquantizers=16,n_centroids=256,kmeans_iters=20,pq_kmeans_iters=10,rerank_k=0",
+    "build_s": 0.82302,
+    "per_query_ms": 0.30509,
+    "per_query_ms_min": 0.30509,
+    "per_query_ms_max": 0.30509
+  },
+  {
+    "dataset": "clustered",
+    "n": 10000,
+    "method": "ivf_pq_rerank200",
+    "config": "nlist=64,nprobe=8,n_subquantizers=16,n_centroids=256,kmeans_iters=20,pq_kmeans_iters=10,rerank_k=200",
+    "build_s": 0.82302,
+    "per_query_ms": 0.34413,
+    "per_query_ms_min": 0.34413,
+    "per_query_ms_max": 0.34413
+  },
+  {
+    "dataset": "clustered",
+    "n": 10000,
+    "method": "lsh",
+    "config": "n_tables=8,hash_bits=8,probe=1",
+    "build_s": 0.00769,
+    "per_query_ms": 0.42515,
+    "per_query_ms_min": 0.42515,
+    "per_query_ms_max": 0.42515
+  },
+  {
+    "dataset": "clustered",
+    "n": 10000,
+    "method": "sq8",
+    "config": "bits=8",
+    "build_s": 0.00553,
+    "per_query_ms": 4.25504,
+    "per_query_ms_min": 4.25504,
+    "per_query_ms_max": 4.25504
+  },
+  {
+    "dataset": "clustered",
+    "n": 10000,
+    "method": "sq4",
+    "config": "bits=4",
+    "build_s": 0.00609,
+    "per_query_ms": 4.23228,
+    "per_query_ms_min": 4.23228,
+    "per_query_ms_max": 4.23228
+  },
+  {
+    "dataset": "clustered",
+    "n": 100000,
+    "method": "exact_cosine",
+    "config": "metric=cosine",
+    "build_s": 0.0,
+    "per_query_ms": 6.49032,
+    "per_query_ms_min": 6.49032,
+    "per_query_ms_max": 6.49032
+  },
+  {
+    "dataset": "clustered",
+    "n": 100000,
+    "method": "exact_dot",
+    "config": "metric=dot",
+    "build_s": 0.0,
+    "per_query_ms": 3.09446,
+    "per_query_ms_min": 3.09446,
+    "per_query_ms_max": 3.09446
+  },
+  {
+    "dataset": "clustered",
+    "n": 100000,
+    "method": "exact_euclidean",
+    "config": "metric=euclidean",
+    "build_s": 0.0,
+    "per_query_ms": 5.21195,
+    "per_query_ms_min": 5.21195,
+    "per_query_ms_max": 5.21195
+  },
+  {
+    "dataset": "clustered",
+    "n": 100000,
+    "method": "ivf",
+    "config": "nlist=64,nprobe=8,kmeans_iters=20",
+    "build_s": 0.33421,
+    "per_query_ms": 1.71869,
+    "per_query_ms_min": 1.71869,
+    "per_query_ms_max": 1.71869
+  },
+  {
+    "dataset": "clustered",
+    "n": 100000,
+    "method": "ivf_pq_adc",
+    "config": "nlist=64,nprobe=8,n_subquantizers=16,n_centroids=256,kmeans_iters=20,pq_kmeans_iters=10,rerank_k=0",
+    "build_s": 10.31817,
+    "per_query_ms": 1.61907,
+    "per_query_ms_min": 1.61907,
+    "per_query_ms_max": 1.61907
+  },
+  {
+    "dataset": "clustered",
+    "n": 100000,
+    "method": "ivf_pq_rerank200",
+    "config": "nlist=64,nprobe=8,n_subquantizers=16,n_centroids=256,kmeans_iters=20,pq_kmeans_iters=10,rerank_k=200",
+    "build_s": 10.31817,
+    "per_query_ms": 1.66899,
+    "per_query_ms_min": 1.66899,
+    "per_query_ms_max": 1.66899
+  },
+  {
+    "dataset": "clustered",
+    "n": 100000,
+    "method": "lsh",
+    "config": "n_tables=8,hash_bits=8,probe=1",
+    "build_s": 0.08836,
+    "per_query_ms": 5.3155,
+    "per_query_ms_min": 5.3155,
+    "per_query_ms_max": 5.3155
+  },
+  {
+    "dataset": "clustered",
+    "n": 100000,
+    "method": "sq8",
+    "config": "bits=8",
+    "build_s": 0.05451,
+    "per_query_ms": 44.08236,
+    "per_query_ms_min": 44.08236,
+    "per_query_ms_max": 44.08236
+  },
+  {
+    "dataset": "clustered",
+    "n": 100000,
+    "method": "sq4",
+    "config": "bits=4",
+    "build_s": 0.06123,
+    "per_query_ms": 40.42243,
+    "per_query_ms_min": 40.42243,
+    "per_query_ms_max": 40.42243
+  },
+  {
+    "dataset": "gaussian",
+    "n": 10000,
+    "method": "exact_cosine",
+    "config": "metric=cosine",
+    "build_s": 0.0,
+    "per_query_ms": 0.53951,
+    "per_query_ms_min": 0.53951,
+    "per_query_ms_max": 0.53951
+  },
+  {
+    "dataset": "gaussian",
+    "n": 10000,
+    "method": "exact_dot",
+    "config": "metric=dot",
+    "build_s": 0.0,
+    "per_query_ms": 0.24175,
+    "per_query_ms_min": 0.24175,
+    "per_query_ms_max": 0.24175
+  },
+  {
+    "dataset": "gaussian",
+    "n": 10000,
+    "method": "exact_euclidean",
+    "config": "metric=euclidean",
+    "build_s": 0.0,
+    "per_query_ms": 0.45078,
+    "per_query_ms_min": 0.45078,
+    "per_query_ms_max": 0.45078
+  },
+  {
+    "dataset": "gaussian",
+    "n": 10000,
+    "method": "ivf",
+    "config": "nlist=64,nprobe=8,kmeans_iters=20",
+    "build_s": 0.02312,
+    "per_query_ms": 0.1304,
+    "per_query_ms_min": 0.1304,
+    "per_query_ms_max": 0.1304
+  },
+  {
+    "dataset": "gaussian",
+    "n": 10000,
+    "method": "ivf_pq_adc",
+    "config": "nlist=64,nprobe=8,n_subquantizers=16,n_centroids=256,kmeans_iters=20,pq_kmeans_iters=10,rerank_k=0",
+    "build_s": 0.82072,
+    "per_query_ms": 0.29604,
+    "per_query_ms_min": 0.29604,
+    "per_query_ms_max": 0.29604
+  },
+  {
+    "dataset": "gaussian",
+    "n": 10000,
+    "method": "ivf_pq_rerank200",
+    "config": "nlist=64,nprobe=8,n_subquantizers=16,n_centroids=256,kmeans_iters=20,pq_kmeans_iters=10,rerank_k=200",
+    "build_s": 0.82072,
+    "per_query_ms": 0.33508,
+    "per_query_ms_min": 0.33508,
+    "per_query_ms_max": 0.33508
+  },
+  {
+    "dataset": "gaussian",
+    "n": 10000,
+    "method": "lsh",
+    "config": "n_tables=8,hash_bits=8,probe=1",
+    "build_s": 0.0076,
+    "per_query_ms": 0.4047,
+    "per_query_ms_min": 0.4047,
+    "per_query_ms_max": 0.4047
+  },
+  {
+    "dataset": "gaussian",
+    "n": 10000,
+    "method": "sq8",
+    "config": "bits=8",
+    "build_s": 0.00522,
+    "per_query_ms": 4.09624,
+    "per_query_ms_min": 4.09624,
+    "per_query_ms_max": 4.09624
+  },
+  {
+    "dataset": "gaussian",
+    "n": 10000,
+    "method": "sq4",
+    "config": "bits=4",
+    "build_s": 0.00604,
+    "per_query_ms": 4.191,
+    "per_query_ms_min": 4.191,
+    "per_query_ms_max": 4.191
+  },
+  {
+    "dataset": "gaussian",
+    "n": 100000,
+    "method": "exact_cosine",
+    "config": "metric=cosine",
+    "build_s": 0.0,
+    "per_query_ms": 6.30881,
+    "per_query_ms_min": 6.30881,
+    "per_query_ms_max": 6.30881
+  },
+  {
+    "dataset": "gaussian",
+    "n": 100000,
+    "method": "exact_dot",
+    "config": "metric=dot",
+    "build_s": 0.0,
+    "per_query_ms": 3.08144,
+    "per_query_ms_min": 3.08144,
+    "per_query_ms_max": 3.08144
+  },
+  {
+    "dataset": "gaussian",
+    "n": 100000,
+    "method": "exact_euclidean",
+    "config": "metric=euclidean",
+    "build_s": 0.0,
+    "per_query_ms": 5.02443,
+    "per_query_ms_min": 5.02443,
+    "per_query_ms_max": 5.02443
+  },
+  {
+    "dataset": "gaussian",
+    "n": 100000,
+    "method": "ivf",
+    "config": "nlist=64,nprobe=8,kmeans_iters=20",
+    "build_s": 0.32854,
+    "per_query_ms": 1.68334,
+    "per_query_ms_min": 1.68334,
+    "per_query_ms_max": 1.68334
+  },
+  {
+    "dataset": "gaussian",
+    "n": 100000,
+    "method": "ivf_pq_adc",
+    "config": "nlist=64,nprobe=8,n_subquantizers=16,n_centroids=256,kmeans_iters=20,pq_kmeans_iters=10,rerank_k=0",
+    "build_s": 10.32374,
+    "per_query_ms": 1.33115,
+    "per_query_ms_min": 1.33115,
+    "per_query_ms_max": 1.33115
+  },
+  {
+    "dataset": "gaussian",
+    "n": 100000,
+    "method": "ivf_pq_rerank200",
+    "config": "nlist=64,nprobe=8,n_subquantizers=16,n_centroids=256,kmeans_iters=20,pq_kmeans_iters=10,rerank_k=200",
+    "build_s": 10.32374,
+    "per_query_ms": 1.38056,
+    "per_query_ms_min": 1.38056,
+    "per_query_ms_max": 1.38056
+  },
+  {
+    "dataset": "gaussian",
+    "n": 100000,
+    "method": "lsh",
+    "config": "n_tables=8,hash_bits=8,probe=1",
+    "build_s": 0.08194,
+    "per_query_ms": 4.98195,
+    "per_query_ms_min": 4.98195,
+    "per_query_ms_max": 4.98195
+  },
+  {
+    "dataset": "gaussian",
+    "n": 100000,
+    "method": "sq8",
+    "config": "bits=8",
+    "build_s": 0.05254,
+    "per_query_ms": 42.9056,
+    "per_query_ms_min": 42.9056,
+    "per_query_ms_max": 42.9056
+  },
+  {
+    "dataset": "gaussian",
+    "n": 100000,
+    "method": "sq4",
+    "config": "bits=4",
+    "build_s": 0.06226,
+    "per_query_ms": 43.47078,
+    "per_query_ms_min": 43.47078,
+    "per_query_ms_max": 43.47078
+  }
+]

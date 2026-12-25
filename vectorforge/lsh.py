@@ -279,7 +279,12 @@ class LshIndex:
             )
         if len(rows) == 0:
             return []
-        scores = score_vectors(self.store.vectors[rows], q, self.metric)
+        scores = score_vectors(
+            self.store.vectors[rows],
+            q,
+            self.metric,
+            norms=self.store.row_norms()[rows] if self.metric == "cosine" else None,
+        )
         chosen = select_top_k(scores, k, HIGHER_IS_BETTER[self.metric])
         return [(self.store.id_at(int(rows[i])), float(scores[i])) for i in chosen]
 
@@ -333,7 +338,12 @@ class LshIndex:
             )
         if len(allowed) < k:
             return self._exact_search(q, k, predicate)
-        scores = score_vectors(self.store.vectors[allowed], q, self.metric)
+        scores = score_vectors(
+            self.store.vectors[allowed],
+            q,
+            self.metric,
+            norms=self.store.row_norms()[allowed] if self.metric == "cosine" else None,
+        )
         chosen = select_top_k(scores, k, HIGHER_IS_BETTER[self.metric])
         return [(self.store.id_at(int(allowed[i])), float(scores[i])) for i in chosen]
 

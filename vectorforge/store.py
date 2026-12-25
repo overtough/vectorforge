@@ -113,6 +113,9 @@ class VectorStore:
         self._alive_buf = np.zeros(0, dtype=bool)
         self._metadata: list[dict] = []
         self._size = 0
+        # Lazy cache of per-row float64 L2 norms (see row_norms); invalidated
+        # when the row count changes.  Never mutated by callers.
+        self._norms_cache: tuple[int, np.ndarray] | None = None
 
     # ------------------------------------------------------------------ read
     def __len__(self) -> int:
@@ -129,6 +132,20 @@ class VectorStore:
     def vectors(self) -> np.ndarray:
         """Read-only view of the stored vectors, shape (count, dim)."""
         return self._vectors[: self._size]
+
+    def row_norms(self) -> np.ndarray:
+        """Cached float64 L2 norms of every stored row (read-only).
+
+        Cosine scans divide by these norms on every query; recomputing them
+        per query dominated exact/IVF/LSH search.  The cache is keyed by row
+        count, so appends (tombstones do not change vectors) recompute lazily.
+        """
+        cache = self._norms_cache
+        if cache is not None and cache[0] == self._size:
+            return cache[1]
+        norms = np.linalg.norm(self.vectors, axis=1).astype(np.float64)
+        self._norms_cache = (self._size, norms)
+        return norms
 
     @property
     def alive(self) -> np.ndarray:
@@ -289,6 +306,7 @@ class VectorStore:
         self._alive_buf = alive_arr
         self._metadata = meta_list
         self._size = len(ids)
+        self._norms_cache = None
 
     # ----------------------------------------------------------- persistence
     def save(self, path) -> Path:

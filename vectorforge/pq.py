@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import _native
 from .ivf import kmeans
 
 DEFAULT_N_SUBQUANTIZERS = 8
@@ -165,6 +166,9 @@ class ProductQuantizer:
         if tables.shape != (self.n_subquantizers, self.n_centroids):
             raise ValueError("tables have the wrong shape")
         arr = self._check_codes(codes)
+        native = _native.pq_apply_tables(tables, arr)
+        if native is not None:
+            return native
         out = np.zeros(len(arr), dtype=np.float64)
         for m in range(self.n_subquantizers):
             out += tables[m, arr[:, m].astype(np.intp)]

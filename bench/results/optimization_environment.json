@@ -1,0 +1,190 @@
+{
+  "timestamp_utc": "2026-12-25T19:33:03Z",
+  "platform": "macOS-27.4-arm64-arm-64bit-Mach-O",
+  "machine": "arm64",
+  "processor": "arm",
+  "cpu": "Apple M4",
+  "cpu_count": 10,
+  "python": "3.14.7",
+  "numpy": "2.5.2",
+  "dataset": {
+    "dim": 128,
+    "metric": "cosine",
+    "k": 10,
+    "data_seed": 42,
+    "hnsw_seed": 7,
+    "cluster_centers": 64,
+    "cluster_noise": 0.15
+  },
+  "benchmark": "optimization_ablation",
+  "protocol": {
+    "metric": "cosine",
+    "dim": 128,
+    "k": 10,
+    "queries": 100,
+    "warmup": 5,
+    "repeats": 3,
+    "data_seed": 42,
+    "index_seed": 7,
+    "datasets": [
+      "clustered",
+      "gaussian"
+    ],
+    "sizes": [
+      10000,
+      100000
+    ],
+    "score_tolerance": {
+      "atol": 1e-05,
+      "rtol": 0.0001
+    }
+  },
+  "args": {
+    "out": "bench/results",
+    "datasets": [
+      "clustered",
+      "gaussian"
+    ],
+    "sizes": [
+      10000,
+      100000
+    ],
+    "queries": 100,
+    "k": 10,
+    "dim": 128,
+    "warmup": 5,
+    "repeats": 3,
+    "data_seed": 42,
+    "index_seed": 7,
+    "M": 16,
+    "ef_construction": 200,
+    "ef_search": 100,
+    "nlist": 64,
+    "nprobe": 8,
+    "kmeans_iters": 20,
+    "n_subquantizers": 16,
+    "n_centroids": 256,
+    "pq_kmeans_iters": 10,
+    "rerank_ks": [
+      0,
+      200
+    ],
+    "n_tables": 8,
+    "hash_bits": 8,
+    "probe": 1,
+    "bits_values": [
+      8,
+      4
+    ],
+    "legacy_commit": "072abd2",
+    "legacy_hnsw_max": 10000,
+    "include_hnsw": false,
+    "skip_legacy": false,
+    "worker_out": null,
+    "no_plots": false,
+    "quick": false
+  },
+  "native": {
+    "available": true,
+    "enabled": true,
+    "path": "/Users/anuragkrishnavennela/Projects/ACM/vectorforge/_native_build/libvectorforge_native.so",
+    "load_error": null,
+    "disabled_by_env": null
+  },
+  "native_available_for_benchmark": true,
+  "build_command": "python3 -m vectorforge._native_build",
+  "fallback_switch": "VECTORFORGE_DISABLE_NATIVE=1 (or omit the compiled helper)",
+  "legacy": {
+    "commit": "072abd2",
+    "ran": true,
+    "rows": 36,
+    "error": null,
+    "method": "git archive <commit> vectorforge + subprocess worker",
+    "hnsw_100k": "committed bench/results/scale.json (unchanged HNSW not rebuilt)"
+  },
+  "dataset_hashes": {
+    "clustered:10000": {
+      "data_sha256": "36076cc87a955f5a",
+      "queries_sha256": "ab60a44deabb71d5",
+      "data_shape": [
+        10000,
+        128
+      ],
+      "queries_shape": [
+        100,
+        128
+      ]
+    },
+    "clustered:100000": {
+      "data_sha256": "0da620e2e54cf213",
+      "queries_sha256": "e752ab54bb8f38f5",
+      "data_shape": [
+        100000,
+        128
+      ],
+      "queries_shape": [
+        100,
+        128
+      ]
+    },
+    "gaussian:10000": {
+      "data_sha256": "a8f88679410bda37",
+      "queries_sha256": "084e44f06efaf25c",
+      "data_shape": [
+        10000,
+        128
+      ],
+      "queries_shape": [
+        100,
+        128
+      ]
+    },
+    "gaussian:100000": {
+      "data_sha256": "a5337c911b10bcd6",
+      "queries_sha256": "646cb418077d027e",
+      "data_shape": [
+        100000,
+        128
+      ],
+      "queries_shape": [
+        100,
+        128
+      ]
+    }
+  },
+  "unchanged_hnsw_committed": [
+    {
+      "dataset": "clustered",
+      "n": 10000,
+      "build_s": 8.8603,
+      "ann_ms": 0.29181,
+      "recall": 1.0,
+      "source": "bench/results/scale.json"
+    },
+    {
+      "dataset": "clustered",
+      "n": 100000,
+      "build_s": 112.2156,
+      "ann_ms": 0.73527,
+      "recall": 0.932,
+      "source": "bench/results/scale.json"
+    },
+    {
+      "dataset": "gaussian",
+      "n": 10000,
+      "build_s": 13.388,
+      "ann_ms": 0.97005,
+      "recall": 0.771,
+      "source": "bench/results/scale.json"
+    },
+    {
+      "dataset": "gaussian",
+      "n": 100000,
+      "build_s": 209.2947,
+      "ann_ms": 1.48039,
+      "recall": 0.309,
+      "source": "bench/results/scale.json"
+    }
+  ],
+  "protocol_note": "Timings are medians of repeated full query sweeps after warm-up; legacy worker runs one sweep; fallback and native sweeps alternate order. Top-K ids are asserted identical between fallback/native and between optimized/legacy where a fresh legacy row exists; scores within tolerance. HNSW is unchanged; 100k legacy HNSW timing is committed old evidence."
+}
