@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Offline VectorForge search demo: compare exact brute-force search with HNSW and IVF-Flat over a 16-document TF-IDF corpus.">
+  <title>{% if result %}{{ result.query }} · {% elif state.q %}{{ state.q }} · {% endif %}VectorForge Search</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to search and results</a>
+  <div class="page">
+    <header class="site-header">
+      <a class="brand" href="{{ url_for('index') }}" aria-label="VectorForge search home">
+        <svg class="brand-mark" viewBox="0 0 28 24" aria-hidden="true" focusable="false">
+          <rect x="0" y="3" width="23" height="3.4" rx="1.7"></rect>
+          <rect x="0" y="10.3" width="15.5" height="3.4" rx="1.7"></rect>
+          <rect x="0" y="17.6" width="9" height="3.4" rx="1.7"></rect>
+          <circle class="brand-dot" cx="25" cy="4.7" r="2.5"></circle>
+        </svg>
+        <span>VectorForge</span>
+      </a>
+      <p class="header-note">Offline search demo · 16 documents · no network</p>
+    </header>
+
+    <main id="main">
+      <section class="intro" aria-labelledby="page-title">
+        <h1 id="page-title">Search the<br>vector index.</h1>
+        <p class="lede">Sixteen notes, embedded as TF-IDF vectors, ranked live by exact brute force or a from-scratch ANN index. Change the query, k, metric or index and watch the result ladder move.</p>
+      </section>
+
+      <div class="workbench">
+        <aside class="console" aria-label="Search controls">
+          <form class="search-form" action="{{ url_for('search') }}" method="get">
+            <div class="field field--query">
+              <label for="q">Query</label>
+              <input id="q" name="q" type="search" value="{{ state.q }}" placeholder="approximate nearest neighbour search" maxlength="{{ max_query_len }}" required autocomplete="off" spellcheck="false" aria-describedby="q-hint">
+              <p class="hint" id="q-hint">Keywords from the corpus, up to {{ max_query_len }} characters.</p>
+            </div>
+            <div class="field-row">
+              <div class="field field--k">
+                <label for="k">Results <span class="field-key">k</span></label>
+                <input id="k" name="k" type="number" inputmode="numeric" min="1" max="{{ max_k }}" value="{{ state.k }}" required aria-describedby="k-hint">
+              </div>
+              <div class="field">
+                <label for="metric">Metric</label>
+                <select id="metric" name="metric">
+                  {% for key, label in metrics.items() %}
+                  <option value="{{ key }}"{% if key == state.metric %} selected{% endif %}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="field field--mode">
+                <label for="mode">Index</label>
+                <select id="mode" name="mode">
+                  {% for key, label in modes.items() %}
+                  <option value="{{ key }}"{% if key == state.mode %} selected{% endif %}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+            <p class="hint" id="k-hint">k from 1 to {{ max_k }}; results are bounded by the {{ corpus.count }}-document corpus.</p>
+            <button class="submit" type="submit">Search</button>
+          </form>
+          <div class="samples">
+            <h2 class="sample-title">Sample queries</h2>
+            <ul class="sample-list">
+              {% for sample in samples %}
+              <li><a href="{{ url_for('search', q=sample, k=state.k, metric=state.metric, mode=state.mode) }}">{{ sample }}</a></li>
+              {% endfor %}
+            </ul>
+          </div>
+        </aside>
+
+        {% if error %}
+        <section class="output" aria-labelledby="results-title">
+          <header class="output-head">
+            <div class="output-heading">
+              <h2 id="results-title">That search didn’t run</h2>
+            </div>
+          </header>
+          <div class="error-body" role="alert">
+            <p class="error-message">{{ error }}</p>
+            <p>Adjust the query above and submit again. Limits: {{ max_query_len }} characters and k between 1 and {{ max_k }}.</p>
+          </div>
+        </section>
+        {% elif result %}
+        <section class="output" data-mode="{{ result.mode }}" data-metric="{{ result.metric }}" aria-labelledby="results-title">
+          <header class="output-head">
+            <div class="output-heading">
+              <h2 id="results-title">{% if starter %}Starter results{% else %}Ranked results{% endif %}</h2>
+              <p class="query-echo">“{{ result.query }}”</p>
+            </div>
+            <a class="json-link" href="{{ url_for('api_search', q=result.query, k=result.k, metric=result.metric, mode=result.mode) }}" aria-label="Open this search as JSON">JSON</a>
+          </header>
+          {% if starter %}
+          <p class="starter-note">This page opens on a real search so the ranking and score bars are visible straight away. Edit the query, or pick a sample, to run your own.</p>
+          {% endif %}
+          <dl class="readout" aria-label="Query readout">
+            <div class="readout-item">
+              <dt>Search time</dt>
+              <dd><span class="num">{{ "%.2f"|format(result.latency_ms) }}</span> ms</dd>
+            </div>
+            <div class="readout-item">
+              <dt>Path</dt>
+              <dd>{{ modes[result.mode] }} <span class="dd-note">{{ "baseline" if result.mode == "exact" else "ANN" }}</span></dd>
+            </div>
+            <div class="readout-item">
+              <dt>Metric</dt>
+              <dd>{{ metric_label }}</dd>
+            </div>
+            <div class="readout-item">
+              <dt>Exact overlap</dt>
+              <dd>{% if result.overlap is not none %}{% if result.overlap.total %}<span class="num">{{ result.overlap.matched }}/{{ result.overlap.total }}</span> exact hits{% else %}—{% endif %}{% else %}<span class="num">baseline</span>{% endif %}</dd>
+            </div>
+          </dl>
+          <p class="fine-print">Search time covers the engine call only (query embedding, overlap check and rendering are excluded). Bars are sized relative to the top hit in this list; printed numbers are raw {{ metric_label|lower }} {{ score_kind }} values ({{ "higher" if similarity_metric else "lower" }} is better).</p>
+          {% if result.mode != "exact" %}
+          <p class="fine-print">Exact overlap compares this ANN list with exact search at the same k, metric and query. {% if similarity_metric %}Zero-similarity padding is omitted, so similarity search can show fewer than k rows.{% endif %}</p>
+          {% elif similarity_metric %}
+          <p class="fine-print">Zero-similarity padding is omitted, so similarity search can show fewer than k rows.</p>
+          {% else %}
+          <p class="fine-print">Euclidean distance is lower-is-better; every row is a real distance, so you get up to k nearest neighbours.</p>
+          {% endif %}
+          {% if result.results %}
+          <ol class="results" role="list" aria-label="Ranked results">
+            {% for r in result.results %}
+            <li class="result" data-result-id="{{ r.id }}" style="--bar: {{ r.bar }}%">
+              <span class="result-rank" aria-hidden="true">{{ "%02d"|format(r.rank) }}</span>
+              <div class="result-body">
+                <div class="result-head">
+                  <h3 class="result-id">{{ r.id }}</h3>
+                  <p class="result-score"><span class="score-type">{{ metric_label|lower }} {{ score_kind }}</span> <span class="num">{{ "%.4f"|format(r.score) }}</span></p>
+                </div>
+                <p class="result-text">{{ r.text }}</p>
+                <div class="bar" aria-hidden="true"><span class="bar-fill"></span></div>
+              </div>
+            </li>
+            {% endfor %}
+          </ol>
+          <p class="results-note">{{ result.results|length }} shown of up to {{ result.k }} requested.</p>
+          {% else %}
+          <div class="empty-state">
+            <p class="empty-lead">{{ result.notice }}</p>
+            <p class="empty-hint">Try a sample query from the list beside the form, or check that your query uses a term the corpus contains.</p>
+          </div>
+          {% endif %}
+        </section>
+        {% endif %}
+      </div>
+
+      <section class="inspection" aria-labelledby="inspection-title">
+        <header class="section-head">
+          <h2 id="inspection-title">Index inspection</h2>
+          <p>Three search paths share the same {{ corpus.count }} TF-IDF vectors ({{ corpus.dim }} dimensions). Parameters below are read from the live {{ metric_label|lower }} engines.</p>
+        </header>
+        <div class="table-wrap" role="region" aria-label="Index inspection table" tabindex="0">
+          <table class="index-table">
+            <caption class="sr-only">Exact, HNSW and IVF-Flat indexes built for the {{ metric_label }} metric</caption>
+            <thead>
+              <tr>
+                <th scope="col">Path</th>
+                <th scope="col">Kind</th>
+                <th scope="col">Parameters</th>
+                <th scope="col">Built state</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in indexes %}
+              <tr{% if row.active %} class="is-active"{% endif %}>
+                <th scope="row">{{ row.name }}{% if row.active %} <span class="active-tag">current</span>{% endif %}</th>
+                <td>{{ row.kind }}</td>
+                <td class="mono-cell">{{ row.params }}</td>
+                <td class="state-cell">{{ row.state }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <p class="fine-print">Indexes are built once per process for each metric and reused. Packed sizes cover each index’s own structures, not the shared float32 vector store.</p>
+      </section>
+
+      <section class="evidence" aria-labelledby="evidence-title">
+        <header class="section-head">
+          <h2 id="evidence-title">Inside the engine</h2>
+          <p>VectorForge implements the metrics, indexes, k-means and persistence from scratch on NumPy. These figures are checked-in repository artifacts, served read-only.</p>
+        </header>
+        <div class="figures">
+          <figure class="figure">
+            <a href="{{ url_for('media', filename='docs/architecture.png') }}" target="_blank" rel="noopener">
+              <img src="{{ url_for('media', filename='docs/architecture.png') }}" alt="VectorForge system architecture: CLI, Python API, demo app and benchmarks feed the VectorForge facade, which owns the vector store, brute-force exact index, HNSW and IVF indexes; metrics, persistence and NumPy helpers are the shared foundations." width="2240" height="1472" decoding="async">
+            </a>
+            <figcaption>System architecture <span class="source-path">docs/architecture.png</span></figcaption>
+          </figure>
+          <figure class="figure">
+            <a href="{{ url_for('media', filename='bench/results/recall_vs_latency.png') }}" target="_blank" rel="noopener">
+              <img src="{{ url_for('media', filename='bench/results/recall_vs_latency.png') }}" alt="Benchmark line chart: recall at 10 against ANN query latency in milliseconds for clustered and Gaussian 128-dimensional cosine datasets at n = 10,000, across ef_search values." width="975" height="630" decoding="async">
+            </a>
+            <figcaption>Recall@10 vs ANN query latency from the committed benchmark <span class="source-path">bench/results/recall_vs_latency.png</span></figcaption>
+          </figure>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <p>VectorForge · offline demo. No external fonts, scripts, trackers or third-party requests.</p>
+      <p>Search timings are measured live per request. The figures above are static repository artifacts.</p>
+    </footer>
+  </div>
+</body>
+</html>
