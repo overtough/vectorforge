@@ -1,0 +1,3 @@
+# Optional dependencies for examples/semantic_search.py only.
+# The core library and its tests need just requirements.txt (numpy).
+sentence-transformers>=3.0
