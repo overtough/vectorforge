@@ -8,11 +8,22 @@ its coarse cell label plus a residual PQ code ``PQ(x_eff - centroid)``.
 A query:
 1. ranks the coarse centroids by squared L2 distance in the same effective
    space and probes the ``nprobe`` nearest cells (expanding further only if
-   fewer than ``k`` candidates were collected);
+   fewer than ``k`` alive rows matching the filter were collected);
 2. scores candidate codes by Asymmetric Distance Computation (ADC):
    - cosine/dot: ``dot(q_eff, centroid) + sum_m dot(q_eff_sub, codebook_m[code_m])``
    - euclidean : ``sum_m ||(q_eff - centroid)_sub - codebook_m[code_m]||^2``
 3. returns Top-K in the metric's normal direction.
+
+With ``rerank_k > 0`` the Top-``max(k, rerank_k)`` ADC candidates (from the
+probed cells, which expand until that many candidates exist or all cells are
+probed) are rescored exactly against the raw stored vectors with the store
+metric, and the best ``k`` exact scores are returned.  ``rerank_k == 0`` (the
+default) keeps the pure ADC path and its approximate scores.
+
+Deleted rows and rows rejected by the search filter are never collected or
+returned, and they do not count toward the candidate target (``k`` or
+``max(k, rerank_k)``); they stay encoded in their lists so row ids remain
+stable.
 
 Cosine zero vectors keep the exact-search convention (score 0.0): a zero query
 scores every candidate 0.0 and a stored zero row scores 0.0 against any query.
@@ -28,7 +39,7 @@ import struct
 
 import numpy as np
 
-from .brute import select_top_k, validate_k
+from .brute import score_vectors, select_top_k, validate_k
 from .ivf import kmeans, validate_ivf_params
 from .metrics import HIGHER_IS_BETTER
 from .pq import (
@@ -37,9 +48,19 @@ from .pq import (
     DEFAULT_PQ_KMEANS_ITERS,
     ProductQuantizer,
 )
-from .store import VectorStore, as_vector
+from .store import VectorStore, as_vector, filter_predicate
 
 _UINT32 = struct.Struct("<I")
+
+
+def _validate_rerank_k(rerank_k) -> int:
+    if (
+        isinstance(rerank_k, bool)
+        or not isinstance(rerank_k, (int, np.integer))
+        or int(rerank_k) < 0
+    ):
+        raise ValueError("rerank_k must be an integer >= 0")
+    return int(rerank_k)
 
 
 def _normalize_rows(vectors: np.ndarray):
@@ -71,6 +92,7 @@ class IvfPqIndex:
         kmeans_iters: int = 20,
         pq_kmeans_iters: int = DEFAULT_PQ_KMEANS_ITERS,
         seed: int = 42,
+        rerank_k: int = 0,
     ):
         self.nlist, self.nprobe, self.kmeans_iters, self.seed = validate_ivf_params(
             nlist, nprobe, kmeans_iters, seed
@@ -82,6 +104,7 @@ class IvfPqIndex:
         ):
             raise ValueError("pq_kmeans_iters must be an integer >= 1")
         self.pq_kmeans_iters = int(pq_kmeans_iters)
+        self.rerank_k = _validate_rerank_k(rerank_k)
         # validates dim divisibility, ranges and seeds
         self.pq = ProductQuantizer(
             store.dim,
@@ -178,13 +201,31 @@ class IvfPqIndex:
         self._lists[label] = np.append(self._lists[label], np.int64(row))
 
     # ----------------------------------------------------------------- search
-    def search(self, query, k: int = 10, nprobe: int | None = None) -> list[tuple[str, float]]:
+    def search(
+        self,
+        query,
+        k: int = 10,
+        nprobe: int | None = None,
+        rerank_k: int | None = None,
+        filter=None,
+    ) -> list[tuple[str, float]]:
+        """Approximate top-k among alive rows matching ``filter``.
+
+        Probing expands until enough allowed candidates are collected for
+        ``k`` (and for the ``max(k, rerank_k)`` exact-rerank shortlist) or
+        every list is probed.  ``filter`` is a metadata dict (subset
+        equality) or ``callable(metadata, id) -> bool``, combined with the
+        alive mask.  Fewer than ``k`` results are returned only when fewer
+        than ``k`` allowed rows exist.
+        """
         k = validate_k(k)
         if nprobe is not None and (
             isinstance(nprobe, bool) or not isinstance(nprobe, (int, np.integer)) or nprobe < 1
         ):
             raise ValueError("nprobe must be an integer >= 1")
+        rerank = self.rerank_k if rerank_k is None else _validate_rerank_k(rerank_k)
         q = as_vector(query, self.store.dim)
+        predicate = filter_predicate(self.store, filter)
         n = len(self.store)
         n_clusters = len(self.centroids)
         if k == 0 or n == 0 or n_clusters == 0:
@@ -200,16 +241,32 @@ class IvfPqIndex:
         diff = self.centroids - q_eff
         centroid_dists = np.einsum("ij,ij->i", diff, diff)
         ranking = select_top_k(centroid_dists, n_clusters, higher_is_better=False)
+        needed = max(k, rerank)
+        alive_buf = self.store._alive_buf
+        collected = np.empty(0, dtype=np.int64)
+        probed = 0
         while True:
-            chosen_lists = [self._lists[int(c)] for c in ranking[:probe]]
-            candidates = (
-                np.sort(np.concatenate(chosen_lists)) if chosen_lists else np.empty(0, dtype=np.int64)
-            )
-            if len(candidates) >= k or probe >= n_clusters:
+            for c in ranking[probed:probe]:
+                rows = self._lists[int(c)]
+                if predicate is not None:
+                    if len(rows):
+                        keep = np.fromiter(
+                            (predicate(int(row)) for row in rows),
+                            dtype=bool,
+                            count=len(rows),
+                        )
+                        rows = rows[keep]
+                else:
+                    rows = rows[alive_buf[rows]]
+                if len(rows):
+                    collected = np.concatenate([collected, rows])
+            probed = probe
+            if len(collected) >= needed or probe >= n_clusters:
                 break
             probe += 1
-        if len(candidates) == 0:
+        if len(collected) == 0:
             return []
+        candidates = np.sort(collected)
 
         codes_c = self.codes[candidates]
         labels_c = self.labels[candidates]
@@ -240,6 +297,15 @@ class IvfPqIndex:
                     scores[:] = 0.0
                 elif self._zero_rows is not None:
                     scores[self._zero_rows[candidates]] = 0.0
+
+        if rerank > 0:
+            shortlist = select_top_k(scores, needed, higher)
+            rows = candidates[shortlist]
+            exact_scores = score_vectors(self.store.vectors[rows], q, metric)
+            chosen = select_top_k(exact_scores, k, higher)
+            return [
+                (self.store.id_at(int(rows[i])), float(exact_scores[i])) for i in chosen
+            ]
 
         chosen = select_top_k(scores, k, higher)
         return [(self.store.id_at(int(candidates[i])), float(scores[i])) for i in chosen]
@@ -274,6 +340,7 @@ class IvfPqIndex:
             "kmeans_iters": self.kmeans_iters,
             "pq_kmeans_iters": self.pq_kmeans_iters,
             "seed": self.seed,
+            "rerank_k": self.rerank_k,
             "code_dtype": "uint8" if self.pq.code_dtype.itemsize == 1 else "uint16",
         }
 
@@ -298,6 +365,7 @@ class IvfPqIndex:
                 "kmeans_iters": int(meta["kmeans_iters"]),
                 "pq_kmeans_iters": int(meta["pq_kmeans_iters"]),
                 "seed": int(meta["seed"]),
+                "rerank_k": _validate_rerank_k(meta.get("rerank_k", 0)),
             }
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("corrupt index: bad IVF-PQ metadata") from exc

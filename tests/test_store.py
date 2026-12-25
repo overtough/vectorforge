@@ -149,6 +149,38 @@ class TestVectorStore(unittest.TestCase):
             s.save(path)
             self.assertEqual(sorted(os.listdir(tmp)), ["s"])
 
+    def test_metadata_and_delete_semantics(self):
+        s = VectorStore(2)
+        s.add("a", [1.0, 2.0], {"color": "red"})
+        s.add_batch([("b", [3.0, 4.0], {"color": "blue"}), ("c", [5.0, 6.0])])
+        self.assertEqual(s.metadata_of("a"), {"color": "red"})
+        self.assertEqual(s.metadata_of("c"), {})
+        self.assertTrue(s.delete("b"))
+        self.assertFalse(s.delete("b"))
+        with self.assertRaises(KeyError):
+            s.delete("missing")
+        self.assertEqual((len(s), s.active_count, s.deleted_count), (3, 2, 1))
+        np.testing.assert_array_equal(s.alive, [True, False, True])
+        with self.assertRaises(DuplicateIDError):
+            s.add("b", [0.0, 0.0])  # a deleted id cannot be re-added
+        for bad in ([1, 2], {"x": float("nan")}, {1: "x"}):
+            with self.assertRaises(ValueError):
+                s.add("d", [1.0, 1.0], bad)
+        self.assertEqual(len(s), 3)
+
+    def test_metadata_and_deleted_round_trip(self):
+        s = VectorStore(2, "dot")
+        s.add_batch([("a", [1, 2], {"x": [1, 2]}), ("b", [3, 4], {"y": "z"})])
+        s.delete("a")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "s.vfstore")
+            s.save(path)
+            loaded = VectorStore.load(path)
+            self.assertEqual(loaded.metadata_of("a"), {"x": [1, 2]})
+            self.assertEqual(loaded.metadata_of("b"), {"y": "z"})
+            np.testing.assert_array_equal(loaded.alive, [False, True])
+            self.assertEqual((loaded.active_count, loaded.deleted_count), (1, 1))
+
 
 if __name__ == "__main__":
     unittest.main()

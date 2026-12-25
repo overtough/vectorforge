@@ -3,11 +3,15 @@
 Examples:
     python -m vectorforge create db.vf --dim 3 --metric cosine
     python -m vectorforge add db.vf --id a --vector "[1, 2, 3]"
+    python -m vectorforge add db.vf --id b --vector "[2, 0, 1]" --metadata '{"color": "red"}'
+    python -m vectorforge delete db.vf --id b
     python -m vectorforge add-batch db.vf --vectors data.npy --ids ids.txt
     python -m vectorforge build db.vf --type hnsw --M 16 --ef-construction 200 --ef-search 50
     python -m vectorforge build db.vf --type ivf --nlist 64 --nprobe 8 --kmeans-iters 20
     python -m vectorforge build db.vf --type ivf_pq --nlist 64 --nprobe 8 --n-subquantizers 8 --n-centroids 256
+    python -m vectorforge build db.vf --type ivf_pq --rerank-k 50   # exact rerank of ADC shortlist
     python -m vectorforge search db.vf --vector "[1, 2, 3]" -k 5 [--mode auto|exact|ann]
+    python -m vectorforge search db.vf --vector "[1, 2, 3]" --filter '{"color": "red"}'
     python -m vectorforge info db.vf
 """
 
@@ -38,6 +42,16 @@ def _parse_vector(text: str) -> list[float]:
     return [float(x) for x in data]
 
 
+def _parse_json_object(text: str, flag: str) -> dict:
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{flag} must be a JSON object: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{flag} must be a JSON object")
+    return data
+
+
 def _cmd_create(args) -> int:
     path = args.path
     if os.path.exists(path):
@@ -57,9 +71,37 @@ def _cmd_create(args) -> int:
 
 def _cmd_add(args) -> int:
     engine = VectorForge.load(args.path)
-    engine.add(args.id, _parse_vector(args.vector))
+    metadata = (
+        _parse_json_object(args.metadata, "--metadata") if args.metadata is not None else None
+    )
+    engine.add(args.id, _parse_vector(args.vector), metadata=metadata)
     engine.save(args.path)
     print(json.dumps({"added": args.id, "count": len(engine)}))
+    return 0
+
+
+def _cmd_delete(args) -> int:
+    engine = VectorForge.load(args.path)
+    if args.id_option is not None and args.vector_id is not None:
+        raise ValueError("give the id either positionally or with --id, not both")
+    vector_id = args.id_option if args.id_option is not None else args.vector_id
+    if vector_id is None:
+        raise ValueError("delete requires an id (positional or --id)")
+    if vector_id not in engine:
+        raise ValueError(f"unknown id: {vector_id!r}")
+    changed = engine.delete(vector_id)
+    engine.save(args.path)
+    print(
+        json.dumps(
+            {
+                "deleted": vector_id,
+                "already_deleted": not changed,
+                "count": len(engine),
+                "active_count": engine.active_count,
+                "deleted_count": engine.deleted_count,
+            }
+        )
+    )
     return 0
 
 
@@ -98,6 +140,7 @@ def _cmd_build(args) -> int:
         n_subquantizers=args.n_subquantizers,
         n_centroids=args.n_centroids,
         pq_kmeans_iters=args.pq_kmeans_iters,
+        rerank_k=args.rerank_k,
     )
     elapsed = time.perf_counter() - started
     engine.save(args.path)
@@ -122,6 +165,9 @@ def _cmd_build(args) -> int:
 def _cmd_search(args) -> int:
     engine = VectorForge.load(args.path)
     query = _parse_vector(args.vector)
+    filter_spec = (
+        _parse_json_object(args.filter, "--filter") if args.filter is not None else None
+    )
     mode = args.mode
     if mode == "auto":
         mode = "ann" if engine.has_index else "exact"
@@ -140,6 +186,7 @@ def _cmd_search(args) -> int:
         mode=mode,
         ef_search=args.ef_search,
         nprobe=args.nprobe,
+        filter=filter_spec,
     )
     elapsed_ms = (time.perf_counter() - started) * 1000.0
     print(
@@ -200,7 +247,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("path")
     p.add_argument("--id", required=True)
     p.add_argument("--vector", required=True, help="JSON list, e.g. '[0.1, 0.2, 0.3]'")
+    p.add_argument("--metadata", default=None, help='JSON object stored with the vector, e.g. \'{"color": "red"}\'')
     p.set_defaults(func=_cmd_add)
+
+    p = sub.add_parser("delete", help="tombstone (delete) one vector by id")
+    p.add_argument("path")
+    p.add_argument("vector_id", nargs="?", default=None, metavar="id", help="id to delete (or use --id)")
+    p.add_argument("--id", dest="id_option", default=None, help="id to delete")
+    p.set_defaults(func=_cmd_delete)
 
     p = sub.add_parser("add-batch", help="bulk-add vectors from .npy + ids file")
     p.add_argument("path")
@@ -222,6 +276,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="IVF-PQ: PQ centroids per subspace (default 256)")
     p.add_argument("--pq-kmeans-iters", type=int, default=None,
                    help="IVF-PQ: max Lloyd iterations per PQ subspace (default 10)")
+    p.add_argument("--rerank-k", type=int, default=None,
+                   help="IVF-PQ: exactly rerank the top max(k, rerank_k) ADC candidates (default 0 = pure ADC)")
     p.set_defaults(func=_cmd_build)
 
     p = sub.add_parser("search", help="search a database")
@@ -231,6 +287,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mode", choices=("auto", "exact", "ann"), default="auto")
     p.add_argument("--ef-search", type=int, default=None, help="HNSW: override search beam width")
     p.add_argument("--nprobe", type=int, default=None, help="IVF/IVF-PQ: override number of probed lists")
+    p.add_argument("--filter", default=None, help='JSON object; keep only rows whose metadata contains every key/value, e.g. \'{"color": "red"}\'')
     p.set_defaults(func=_cmd_search)
 
     p = sub.add_parser("info", help="show database contents and index parameters")

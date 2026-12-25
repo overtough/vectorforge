@@ -96,6 +96,36 @@ class TestBruteForce(unittest.TestCase):
         self.assertLessEqual(res[0][1], 1.0)
         self.assertGreaterEqual(res[0][1], -1.0)
 
+    def test_deleted_and_filtered_rows(self):
+        store = VectorStore(2, "euclidean")
+        store.add_batch(
+            [
+                ("a", [0, 0], {"color": "red"}),
+                ("b", [1, 0], {"color": "blue"}),
+                ("c", [2, 0], {"color": "red"}),
+                ("d", [3, 0], {"color": "red"}),
+            ]
+        )
+        store.delete("c")
+        index = BruteForceIndex(store)
+        self.assertEqual([rid for rid, _ in index.search([0, 0], 5)], ["a", "b", "d"])
+        self.assertEqual(
+            [rid for rid, _ in index.search([0, 0], 5, filter={"color": "red"})],
+            ["a", "d"],
+        )
+        self.assertEqual(
+            [
+                rid
+                for rid, _ in index.search(
+                    [0, 0], 5, filter=lambda meta, rid: rid in ("b", "c")
+                )
+            ],
+            ["b"],
+        )
+        self.assertEqual(index.search([0, 0], 5, filter={"color": "green"}), [])
+        with self.assertRaises(ValueError):
+            index.search([0, 0], 5, filter=["red"])
+
 
 if __name__ == "__main__":
     unittest.main()

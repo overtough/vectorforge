@@ -27,7 +27,7 @@ import numpy as np
 
 from .brute import score_vectors, select_top_k, validate_k
 from .metrics import HIGHER_IS_BETTER
-from .store import VectorStore, as_vector
+from .store import VectorStore, as_vector, filter_predicate
 
 DEFAULT_NLIST = 64
 DEFAULT_NPROBE = 8
@@ -203,13 +203,29 @@ class IvfFlatIndex:
         self._lists[label] = np.append(self._lists[label], np.int64(row))
 
     # ------------------------------------------------------------------ search
-    def search(self, query, k: int = 10, nprobe: int | None = None) -> list[tuple[str, float]]:
+    def search(
+        self,
+        query,
+        k: int = 10,
+        nprobe: int | None = None,
+        filter=None,
+    ) -> list[tuple[str, float]]:
+        """Exact-metric top-k among alive rows matching ``filter``.
+
+        Only probed lists contribute candidates; probing expands one list at a
+        time until at least ``k`` allowed rows are collected or every list has
+        been probed.  Deleted rows and rows rejected by the filter are
+        skipped (they do not count toward the ``k`` candidates), so fewer
+        than ``k`` results only happen when fewer than ``k`` allowed rows
+        exist in all lists.  Tie order follows ascending row index.
+        """
         k = validate_k(k)
         if nprobe is not None and (
             isinstance(nprobe, bool) or not isinstance(nprobe, (int, np.integer)) or nprobe < 1
         ):
             raise ValueError("nprobe must be an integer >= 1")
         q = as_vector(query, self.store.dim)
+        predicate = filter_predicate(self.store, filter)
         n = len(self.store)
         n_clusters = len(self.centroids)
         if k == 0 or n == 0 or n_clusters == 0:
@@ -218,15 +234,32 @@ class IvfFlatIndex:
         higher = HIGHER_IS_BETTER[self.store.metric]
         centroid_scores = score_vectors(self.centroids, q, self.store.metric)
         ranking = select_top_k(centroid_scores, n_clusters, higher)
-        # ensure at least k candidates are available when n >= k
+        alive_buf = self.store._alive_buf
+        collected = np.empty(0, dtype=np.int64)
+        probed = 0
+        # probe further until k allowed candidates are collected or all lists are used
         while True:
-            chosen_lists = [self._lists[int(c)] for c in ranking[:probe]]
-            candidates = np.sort(np.concatenate(chosen_lists)) if chosen_lists else np.empty(0, dtype=np.int64)
-            if len(candidates) >= k or probe >= n_clusters:
+            for c in ranking[probed:probe]:
+                rows = self._lists[int(c)]
+                if predicate is not None:
+                    if len(rows):
+                        keep = np.fromiter(
+                            (predicate(int(row)) for row in rows),
+                            dtype=bool,
+                            count=len(rows),
+                        )
+                        rows = rows[keep]
+                else:
+                    rows = rows[alive_buf[rows]]
+                if len(rows):
+                    collected = np.concatenate([collected, rows])
+            probed = probe
+            if len(collected) >= k or probe >= n_clusters:
                 break
             probe += 1
-        if len(candidates) == 0:
+        if len(collected) == 0:
             return []
+        candidates = np.sort(collected)
         scores = score_vectors(self.store.vectors[candidates], q, self.store.metric)
         chosen = select_top_k(scores, k, higher)
         return [(self.store.id_at(int(candidates[i])), float(scores[i])) for i in chosen]

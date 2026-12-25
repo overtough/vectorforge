@@ -8,6 +8,7 @@ import unittest
 import numpy as np
 
 from vectorforge import IvfPqIndex, ProductQuantizer, VectorForge
+from vectorforge.metrics import metric_score
 
 
 def clustered(n=400, dim=8, nq=30, seed=3, n_centers=8, noise=0.2):
@@ -290,6 +291,202 @@ class TestIvfPq(unittest.TestCase):
         self.assertEqual(zero_id, 0.0)
         self.assertTrue(all(s >= -1.0 and s <= 1.0 for _, s in res))
 
+    def test_rerank_improves_recall_on_tight_clusters(self):
+        X, Q = clustered(n=500, dim=16, nq=40, seed=3, n_centers=4, noise=0.02)
+        recalls = {}
+        for rk in (0, 50, 100):
+            engine = VectorForge(16, "cosine", seed=5)
+            engine.add_batch((f"v{i}", X[i]) for i in range(len(X)))
+            engine.build_index(
+                "ivf_pq", nlist=8, nprobe=8, n_subquantizers=4, n_centroids=4,
+                kmeans_iters=15, pq_kmeans_iters=10, rerank_k=rk,
+            )
+            self.assertEqual(engine.index.rerank_k, rk)
+            ann = [engine.search_ann(q, 10) for q in Q]
+            exact = [engine.search_exact(q, 10) for q in Q]
+            recalls[rk] = recall_at_k(ann, exact, 10)
+        self.assertGreater(recalls[50], recalls[0] + 0.2)
+        self.assertGreater(recalls[100], recalls[50] + 0.15)
+
+    def test_rerank_exact_scores_all_metrics(self):
+        X, Q = clustered(n=250, dim=8, nq=12, seed=13, n_centers=6, noise=0.08)
+        for metric in ("cosine", "dot", "euclidean"):
+            engine = VectorForge(8, metric, seed=9)
+            engine.add_batch((f"v{i}", X[i]) for i in range(len(X)))
+            engine.build_index(
+                "ivf_pq", nlist=8, nprobe=4, n_subquantizers=4, n_centroids=8,
+                kmeans_iters=10, pq_kmeans_iters=6, rerank_k=40,
+            )
+            differs = False
+            for q in Q[:8]:
+                res = engine.search_ann(q, 10)
+                self.assertEqual(len(res), 10, metric)
+                self.assertEqual(len({i for i, _ in res}), 10, metric)
+                scores = [s for _, s in res]
+                ordered = sorted(scores, reverse=(metric != "euclidean"))
+                for got, want in zip(scores, ordered):
+                    self.assertAlmostEqual(got, want, places=9, msg=metric)
+                for rid, score in res:
+                    expected = metric_score(metric, q, X[engine.store.row_of(rid)])
+                    self.assertAlmostEqual(score, expected, places=4, msg=f"{metric} {rid}")
+                pure = engine.search_ann(q, 10, rerank_k=0)
+                if any(abs(a - b) > 1e-4 for (_, a), (_, b) in zip(res, pure)):
+                    differs = True
+                # reranking every candidate recovers the exact result exactly
+                self.assertEqual(
+                    engine.search_ann(q, 10, rerank_k=len(X) + 10),
+                    engine.search_exact(q, 10),
+                    metric,
+                )
+            self.assertTrue(differs, metric)
+
+    def test_rerank_edge_cases_and_overrides(self):
+        X, Q = clustered(n=60, dim=8, nq=5, seed=7, n_centers=4, noise=0.1)
+        engine = VectorForge(8, "cosine", seed=2)
+        engine.add_batch((f"v{i}", X[i]) for i in range(len(X)))
+        index = engine.build_index(
+            "ivf_pq", nlist=4, nprobe=1, n_subquantizers=4, n_centroids=8,
+            kmeans_iters=6, pq_kmeans_iters=4, rerank_k=50,
+        )
+        self.assertEqual(index.rerank_k, 50)
+        self.assertEqual(engine.info()["index"]["rerank_k"], 50)
+        q = Q[0]
+        self.assertEqual(engine.search_ann(q, 0), [])
+        # nprobe=1 has ~15 rows, yet rerank_k=50 expands the probe to collect 50 candidates
+        res = engine.search_ann(q, 5)
+        self.assertEqual(len(res), 5)
+        self.assertEqual(len({i for i, _ in res}), 5)
+        for rid, score in res:
+            expected = metric_score("cosine", q, X[engine.store.row_of(rid)])
+            self.assertAlmostEqual(score, expected, places=4)
+        all_res = engine.search_ann(q, 500)
+        self.assertEqual(len(all_res), 60)
+        self.assertEqual(len({i for i, _ in all_res}), 60)
+        # rerank_k < k still reranks max(k, rerank_k) = k candidates and returns k exact scores
+        small = engine.search_ann(q, 10, rerank_k=3)
+        self.assertEqual(len(small), 10)
+        self.assertEqual(len({i for i, _ in small}), 10)
+        for rid, score in small:
+            expected = metric_score("cosine", q, X[engine.store.row_of(rid)])
+            self.assertAlmostEqual(score, expected, places=4)
+        # per-query override: 0 restores pure ADC; huge rerank_k equals exact search
+        self.assertEqual(engine.search(q, 10, mode="ann", rerank_k=0), engine.search_ann(q, 10, rerank_k=0))
+        self.assertEqual(
+            engine.search_ann(q, 10, rerank_k=1000), engine.search_exact(q, 10)
+        )
+
+    def test_rerank_validation_and_engine_defaults(self):
+        X, _ = clustered(n=40, nq=0, dim=8)
+        engine = VectorForge(8, "cosine")
+        engine.add_batch((f"v{i}", X[i]) for i in range(len(X)))
+        for bad in (-1, 1.5, True, "2", None):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                IvfPqIndex(
+                    engine.store, nlist=2, nprobe=1, n_subquantizers=2,
+                    n_centroids=4, kmeans_iters=3, pq_kmeans_iters=2, rerank_k=bad,
+                )
+        self.assertEqual(
+            IvfPqIndex(
+                engine.store, nlist=2, nprobe=1, n_subquantizers=2,
+                n_centroids=4, kmeans_iters=3, pq_kmeans_iters=2, rerank_k=np.int64(7),
+            ).rerank_k,
+            7,
+        )
+        for bad in (-1, 1.5, True, "2"):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                engine.build_index(
+                    "ivf_pq", nlist=2, nprobe=1, n_subquantizers=2, n_centroids=4,
+                    kmeans_iters=3, pq_kmeans_iters=2, rerank_k=bad,
+                )
+            with self.assertRaises(ValueError, msg=str(bad)):
+                engine.build_index("ivf", nlist=2, nprobe=1, kmeans_iters=3, rerank_k=bad)
+        with self.assertRaises(ValueError):
+            engine.build_index("hnsw", M=2, ef_construction=5, ef_search=5, rerank_k=2)
+
+        index = engine.build_index(
+            "ivf_pq", nlist=2, nprobe=1, n_subquantizers=2, n_centroids=4,
+            kmeans_iters=3, pq_kmeans_iters=2, rerank_k=5,
+        )
+        self.assertEqual(index.rerank_k, 5)
+        for bad in (-1, 1.5, True, "2"):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                engine.search_ann(X[0], 3, rerank_k=bad)
+        # rebuilding ivf_pq without the keyword keeps the engine's stored rerank_k
+        self.assertEqual(
+            engine.build_index(
+                "ivf_pq", nlist=2, nprobe=1, n_subquantizers=2, n_centroids=4,
+                kmeans_iters=3, pq_kmeans_iters=2,
+            ).rerank_k,
+            5,
+        )
+        # default is pure ADC with rerank_k == 0
+        fresh = VectorForge(8, "cosine")
+        fresh.add_batch((f"v{i}", X[i]) for i in range(len(X)))
+        fresh.build_index(
+            "ivf_pq", nlist=2, nprobe=1, n_subquantizers=2, n_centroids=4,
+            kmeans_iters=3, pq_kmeans_iters=2,
+        )
+        self.assertEqual(fresh.index.rerank_k, 0)
+        self.assertEqual(fresh.info()["index"]["rerank_k"], 0)
+        self.assertEqual(
+            fresh.search_ann(X[0], 5), fresh.search_ann(X[0], 5, rerank_k=0)
+        )
+        # rerank_k is rejected when searching non-IVF-PQ indexes
+        engine.build_index("ivf", nlist=2, nprobe=1, kmeans_iters=3)
+        with self.assertRaises(ValueError):
+            engine.search_ann(X[0], 2, rerank_k=1)
+        engine.build_index("hnsw", M=2, ef_construction=5, ef_search=5)
+        with self.assertRaises(ValueError):
+            engine.search_ann(X[0], 2, rerank_k=1)
+
+    def test_rerank_zero_vectors_and_zero_query_cosine(self):
+        X = np.array(
+            [[0.0] * 4, [1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]],
+            dtype=np.float32,
+        )
+        engine = VectorForge(4, "cosine", seed=2)
+        engine.add_batch((f"v{i}", X[i]) for i in range(len(X)))
+        engine.build_index(
+            "ivf_pq", nlist=2, nprobe=2, n_subquantizers=2, n_centroids=4,
+            kmeans_iters=5, pq_kmeans_iters=3, rerank_k=4,
+        )
+        zero = engine.search_ann([0.0] * 4, 4)
+        self.assertEqual(len(zero), 4)
+        self.assertEqual([s for _, s in zero], [0.0, 0.0, 0.0, 0.0])
+        self.assertEqual(zero, engine.search_exact([0.0] * 4, 4))
+        res = engine.search_ann([1.0, 0.0, 0.0, 0.0], 4)
+        self.assertEqual(len(res), 4)
+        self.assertEqual({i for i, _ in res[:2]}, {"v1", "v2"})
+        self.assertEqual(dict(res)["v0"], 0.0)
+        self.assertTrue(all(-1.0 <= s <= 1.0 for _, s in res))
+        for rid, score in res:
+            row = engine.store.row_of(rid)
+            self.assertAlmostEqual(
+                score, metric_score("cosine", [1.0, 0.0, 0.0, 0.0], X[row]), places=5
+            )
+
+    def test_rerank_determinism_and_ties(self):
+        X = np.tile(np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32), (40, 1))
+        q = [1.0, 0.0, 0.0, 0.0]
+        first = None
+        for _ in range(2):
+            engine = VectorForge(4, "cosine", seed=1)
+            engine.add_batch((f"v{i}", X[i]) for i in range(len(X)))
+            engine.build_index(
+                "ivf_pq", nlist=4, nprobe=2, n_subquantizers=2, n_centroids=4,
+                kmeans_iters=5, pq_kmeans_iters=3, rerank_k=25,
+            )
+            res = engine.search_ann(q, 10)
+            self.assertEqual(len(res), 10)
+            self.assertEqual(len({rid for rid, _ in res}), 10)
+            self.assertTrue(all(rid in {f"v{i}" for i in range(len(X))} for rid, _ in res))
+            for _, score in res:
+                self.assertAlmostEqual(score, 1.0, places=5)
+            if first is None:
+                first = res
+            else:
+                self.assertEqual(res, first)
+
     def test_params_and_type_validation(self):
         e = VectorForge(8)
         for kwargs in (
@@ -308,6 +505,41 @@ class TestIvfPq(unittest.TestCase):
         with self.assertRaises(ValueError):
             e.build_index("ivf_pq", n_centroids=70000)
 
+    def test_deleted_and_filtered_rows_with_rerank(self):
+        X, _ = clustered(n=120, dim=8, nq=0)
+        engine = VectorForge(8, "cosine", seed=3)
+        engine.add_batch((f"v{i}", X[i], {"group": i % 4}) for i in range(len(X)))
+        engine.build_index(
+            "ivf_pq", nlist=4, nprobe=1, n_subquantizers=4, n_centroids=16,
+            kmeans_iters=10, pq_kmeans_iters=6, rerank_k=30,
+        )
+        q = X[3]
+        label = int(engine.index.labels[3])
+        rows = [int(r) for r in engine.index._lists[label]]
+        deleted = {f"v{row}" for row in rows[: len(rows) // 2]}
+        for rid in deleted:
+            engine.delete(rid)
+        res = engine.search_ann(q, 5)
+        self.assertEqual(len(res), 5)
+        self.assertTrue(all(rid not in deleted for rid, _ in res))
+        for rid, score in res:
+            expected = metric_score("cosine", q, X[engine.store.row_of(rid)])
+            self.assertAlmostEqual(score, expected, places=4)
+        pure = engine.search_ann(q, 5, rerank_k=0)
+        self.assertEqual(len(pure), 5)
+        self.assertTrue(all(rid not in deleted for rid, _ in pure))
+        allowed = {
+            f"v{i}"
+            for i in range(len(X))
+            if f"v{i}" not in deleted and i % 4 == 1
+        }
+        filtered = engine.search_ann(q, 5, rerank_k=50, filter={"group": 1})
+        self.assertEqual(len(filtered), min(5, len(allowed)))
+        self.assertTrue({rid for rid, _ in filtered} <= allowed)
+        for rid, score in filtered:
+            expected = metric_score("cosine", q, X[engine.store.row_of(rid)])
+            self.assertAlmostEqual(score, expected, places=4)
+
 
 class TestIvfPqPersistence(unittest.TestCase):
     def _engine(self):
@@ -319,6 +551,80 @@ class TestIvfPqPersistence(unittest.TestCase):
             kmeans_iters=6, pq_kmeans_iters=4,
         )
         return engine, X
+
+    def _rewrite_header(self, path, mutate):
+        with open(path, "rb") as f:
+            data = f.read()
+        magic = b"VFORGE1\n"
+        (hlen,) = struct.unpack("<Q", data[len(magic) : len(magic) + 8])
+        header = json.loads(data[len(magic) + 8 : len(magic) + 8 + hlen])
+        mutate(header)
+        new_header = json.dumps(header, ensure_ascii=False).encode("utf-8")
+        with open(path, "wb") as f:
+            f.write(
+                magic
+                + struct.pack("<Q", len(new_header))
+                + new_header
+                + data[len(magic) + 8 + hlen :]
+            )
+
+    def test_rerank_round_trip_and_old_file_default(self):
+        X, Q = clustered(n=200, dim=8, nq=10, seed=3, n_centers=6, noise=0.1)
+        engine = VectorForge(8, "cosine", seed=3)
+        engine.add_batch((f"v{i}", X[i]) for i in range(len(X)))
+        engine.build_index(
+            "ivf_pq", nlist=4, nprobe=3, n_subquantizers=4, n_centroids=12,
+            kmeans_iters=6, pq_kmeans_iters=4, rerank_k=50,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "db.vf")
+            engine.save(path)
+            loaded = VectorForge.load(path)
+            self.assertEqual(loaded.index.rerank_k, 50)
+            self.assertEqual(loaded.ivf_pq_rerank_k, 50)
+            self.assertEqual(loaded.info(), engine.info())
+            self.assertEqual(loaded.info()["index"]["rerank_k"], 50)
+            self.assertTrue(
+                any(
+                    loaded.search_ann(q, 10) != loaded.search_ann(q, 10, rerank_k=0)
+                    for q in Q
+                )
+            )
+            for q in Q[:5]:
+                self.assertEqual(loaded.search_ann(q, 10), engine.search_ann(q, 10))
+
+            # incremental insert after loading keeps rerank_k active
+            new_vec = np.ones(8, dtype=np.float32)
+            loaded.add("new", new_vec)
+            self.assertEqual(loaded.index.rerank_k, 50)
+            loaded.save(path)
+            again = VectorForge.load(path)
+            self.assertEqual(again.index.rerank_k, 50)
+            res = again.search_ann(new_vec, 1, nprobe=100)
+            self.assertEqual(res[0][0], "new")
+            self.assertAlmostEqual(res[0][1], 1.0, places=5)
+
+            # old files without rerank_k load with the pure-ADC default
+            old_path = os.path.join(tmp, "old.vf")
+            engine.save(old_path)
+            self._rewrite_header(old_path, lambda h: h["ivf_pq"].pop("rerank_k"))
+            old = VectorForge.load(old_path)
+            self.assertEqual(old.index.rerank_k, 0)
+            self.assertEqual(old.info()["index"]["rerank_k"], 0)
+            for q in Q[:3]:
+                self.assertEqual(
+                    old.search_ann(q, 10), engine.search_ann(q, 10, rerank_k=0)
+                )
+
+            # corrupt rerank_k metadata is rejected
+            bad_path = os.path.join(tmp, "bad.vf")
+            for bad in (-1, "many", True):
+                engine.save(bad_path)
+                self._rewrite_header(
+                    bad_path, lambda h, value=bad: h["ivf_pq"].__setitem__("rerank_k", value)
+                )
+                with self.assertRaises(ValueError, msg=str(bad)):
+                    VectorForge.load(bad_path)
 
     def test_round_trip_with_ivfpq(self):
         engine, X = self._engine()

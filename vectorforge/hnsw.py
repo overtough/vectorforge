@@ -28,7 +28,7 @@ import struct
 import numpy as np
 
 from .metrics import distance_to_score
-from .store import VectorStore, as_vector
+from .store import VectorStore, as_vector, filter_predicate
 
 _UINT32 = struct.Struct("<I")
 
@@ -275,7 +275,22 @@ class HnswIndex:
         self._insert_node(row)
 
     # ------------------------------------------------------------------ search
-    def search(self, query, k: int = 10, ef_search: int | None = None) -> list[tuple[str, float]]:
+    def search(
+        self,
+        query,
+        k: int = 10,
+        ef_search: int | None = None,
+        filter=None,
+    ) -> list[tuple[str, float]]:
+        """Approximate top-k among alive rows matching ``filter``.
+
+        Deleted rows stay in the graph and may be traversed, but they are
+        never returned.  When the beam holds fewer than ``k`` allowed rows the
+        layer search is retried with a wider beam (up to the store size), so
+        fewer than ``k`` results only happen when fewer than ``k`` rows are
+        allowed.  ``filter`` is a metadata dict (subset equality) or
+        ``callable(metadata, id) -> bool``, combined with the alive mask.
+        """
         from .brute import validate_k
 
         k = validate_k(k)
@@ -284,10 +299,12 @@ class HnswIndex:
         ):
             raise ValueError("ef_search must be an integer >= 1")
         q = as_vector(query, self.store.dim)
+        predicate = filter_predicate(self.store, filter)
         if k == 0 or self.entry_point is None:
             return []
         self._ensure_units()
-        ef = max(int(ef_search) if ef_search is not None else self.ef_search, k)
+        n = len(self.store)
+        ef = min(max(int(ef_search) if ef_search is not None else self.ef_search, k), n)
         q_eff = q
         unit = None
         zero_query = False
@@ -299,10 +316,22 @@ class HnswIndex:
         ep = self.entry_point
         for layer in range(self.max_level, 0, -1):
             ep = self._greedy(q_eff, unit, ep, layer)
-        found = self._search_layer(q_eff, unit, [ep], ef, 0)
+        if predicate is None:
+            alive_buf = self.store._alive_buf
+
+            def allowed(node: int) -> bool:
+                return bool(alive_buf[node])
+        else:
+            allowed = predicate
+        while True:
+            found = self._search_layer(q_eff, unit, [ep], ef, 0)
+            selected = [(d, node) for d, node in found if allowed(node)][:k]
+            if len(selected) >= k or ef >= n or len(found) < ef:
+                break
+            ef = min(n, max(ef + 1, ef * 2))
         metric = self.store.metric
         out = []
-        for d, node in found[:k]:
+        for d, node in selected:
             score = distance_to_score(metric, d)
             if zero_query:
                 score = 0.0

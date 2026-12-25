@@ -154,6 +154,33 @@ class TestHnsw(unittest.TestCase):
         self.assertGreater(index.edge_count(), 0)
         self.assertGreater(index.memory_bytes(), 0)
 
+    def test_deleted_rows_excluded_and_beam_extends(self):
+        X, _ = clustered_data(n=160)
+        engine = VectorForge(16, "cosine", seed=3)
+        engine.add_batch((f"v{i}", X[i], {"group": i % 4}) for i in range(len(X)))
+        engine.build_index(M=8, ef_construction=80, ef_search=2)
+        q = X[10]
+        q_norm = float(np.linalg.norm(q))
+        order = sorted(
+            range(len(X)),
+            key=lambda i: (-float(X[i] @ q) / (float(np.linalg.norm(X[i])) * q_norm), i),
+        )
+        deleted = {f"v{i}" for i in order[:20]}
+        for rid in deleted:
+            engine.delete(rid)
+        res = engine.search_ann(q, 5)
+        self.assertEqual(len(res), 5)
+        self.assertTrue(all(rid not in deleted for rid, _ in res))
+        self.assertEqual(len(engine.search_ann(q, 500)), len(X) - len(deleted))
+        filtered = engine.search_ann(q, 5, filter={"group": 3})
+        self.assertEqual(len(filtered), 5)
+        self.assertTrue(
+            all(
+                engine.metadata_of(rid)["group"] == 3 and rid not in deleted
+                for rid, _ in filtered
+            )
+        )
+
 
 class TestPersistence(unittest.TestCase):
     def _engine(self, with_index=True, metric="cosine"):

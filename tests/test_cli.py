@@ -183,6 +183,91 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("p5", [r["id"] for r in json.loads(out)["results"]])
 
+    def test_ivf_pq_rerank_build_and_search(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "db.vf")
+            npy = os.path.join(tmp, "v.npy")
+            ids = os.path.join(tmp, "ids.txt")
+            rng = np.random.default_rng(3)
+            centers = rng.normal(size=(4, 8)).astype(np.float32)
+            X = (
+                centers[rng.integers(0, 4, 120)]
+                + 0.02 * rng.normal(size=(120, 8))
+            ).astype(np.float32)
+            np.save(npy, X)
+            with open(ids, "w") as f:
+                f.write("\n".join(f"v{i}" for i in range(len(X))) + "\n")
+            self.assertEqual(run_cli("create", path, "--dim", "8", "--metric", "cosine")[0], 0)
+            code, _, err = run_cli("add-batch", path, "--vectors", npy, "--ids", ids)
+            self.assertEqual(code, 0, err)
+            code, out, err = run_cli(
+                "build", path, "--type", "ivf_pq",
+                "--nlist", "4", "--nprobe", "2",
+                "--n-subquantizers", "4", "--n-centroids", "4",
+                "--kmeans-iters", "8", "--pq-kmeans-iters", "5",
+                "--rerank-k", "50",
+            )
+            self.assertEqual(code, 0, err)
+            built = json.loads(out)
+            self.assertEqual(built["built"], "ivf_pq")
+            self.assertEqual(built["rerank_k"], 50)
+            code, out, _ = run_cli("info", path)
+            info = json.loads(out)
+            self.assertEqual(info["index"]["rerank_k"], 50)
+            q = X[0].tolist()
+            code, out, err = run_cli(
+                "search", path, "--vector", json.dumps(q),
+                "-k", "5", "--mode", "ann", "--nprobe", "2",
+            )
+            self.assertEqual(code, 0, err)
+            res = json.loads(out)["results"]
+            self.assertEqual(len(res), 5)
+            self.assertEqual(len({r["id"] for r in res}), 5)
+            self.assertAlmostEqual(res[0]["score"], 1.0, places=5)
+            # explicit 0 keeps pure ADC; omitted flag defaults to 0
+            code, out, err = run_cli(
+                "build", path, "--type", "ivf_pq",
+                "--nlist", "4", "--nprobe", "2",
+                "--n-subquantizers", "4", "--n-centroids", "4",
+                "--kmeans-iters", "8", "--pq-kmeans-iters", "5",
+                "--rerank-k", "0",
+            )
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out)["rerank_k"], 0)
+            code, out, err = run_cli(
+                "build", path, "--type", "ivf_pq",
+                "--nlist", "4", "--nprobe", "2",
+                "--n-subquantizers", "4", "--n-centroids", "4",
+                "--kmeans-iters", "8", "--pq-kmeans-iters", "5",
+            )
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out)["rerank_k"], 0)
+            code, out, _ = run_cli("info", path)
+            self.assertEqual(json.loads(out)["index"]["rerank_k"], 0)
+            # negative or non-integer values and wrong index types are rejected
+            code, _, err = run_cli(
+                "build", path, "--type", "ivf_pq", "--rerank-k", "-1",
+                "--nlist", "4", "--nprobe", "2", "--n-subquantizers", "4",
+                "--n-centroids", "4", "--kmeans-iters", "8", "--pq-kmeans-iters", "5",
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("rerank_k", err)
+            code, _, err = run_cli(
+                "build", path, "--type", "ivf", "--rerank-k", "3",
+                "--nlist", "2", "--nprobe", "1", "--kmeans-iters", "3",
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("rerank_k", err)
+            code, _, err = run_cli(
+                "build", path, "--type", "hnsw", "--rerank-k", "3", "--M", "2",
+                "--ef-construction", "5", "--ef-search", "5",
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("rerank_k", err)
+            with self.assertRaises(SystemExit) as caught:
+                run_cli("build", path, "--type", "ivf_pq", "--rerank-k", "many")
+            self.assertEqual(caught.exception.code, 2)
+
     def test_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             missing = os.path.join(tmp, "missing.vf")
@@ -213,6 +298,46 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(json.loads(proc.stdout)["dim"], 2)
             self.assertTrue(os.path.exists(path))
+
+    def test_metadata_delete_and_filter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "db.vf")
+            self.assertEqual(run_cli("create", path, "--dim", "2", "--metric", "euclidean")[0], 0)
+            for vid, vec, meta in (
+                ("a", "[0, 0]", '{"color": "red"}'),
+                ("b", "[1, 0]", '{"color": "blue"}'),
+                ("c", "[2, 0]", '{"color": "red"}'),
+            ):
+                code, _, err = run_cli(
+                    "add", path, "--id", vid, "--vector", vec, "--metadata", meta
+                )
+                self.assertEqual(code, 0, err)
+            info = json.loads(run_cli("info", path)[1])
+            self.assertEqual(
+                (info["count"], info["active_count"], info["deleted_count"]), (3, 3, 0)
+            )
+            code, out, err = run_cli(
+                "search", path, "--vector", "[0, 0]", "-k", "5", "--filter", '{"color": "red"}'
+            )
+            self.assertEqual(code, 0, err)
+            self.assertEqual([r["id"] for r in json.loads(out)["results"]], ["a", "c"])
+            code, out, err = run_cli("delete", path, "--id", "a")
+            self.assertEqual(code, 0, err)
+            payload = json.loads(out)
+            self.assertEqual((payload["active_count"], payload["deleted_count"]), (2, 1))
+            info = json.loads(run_cli("info", path)[1])
+            self.assertEqual(
+                (info["count"], info["active_count"], info["deleted_count"]), (3, 2, 1)
+            )
+            code, out, _ = run_cli("search", path, "--vector", "[0, 0]", "-k", "5")
+            self.assertEqual([r["id"] for r in json.loads(out)["results"]], ["b", "c"])
+            code, out, _ = run_cli(
+                "search", path, "--vector", "[0, 0]", "-k", "5", "--filter", '{"color": "red"}'
+            )
+            self.assertEqual([r["id"] for r in json.loads(out)["results"]], ["c"])
+            code, _, err = run_cli("delete", path, "--id", "nope")
+            self.assertEqual(code, 1)
+            self.assertIn("unknown id", err)
 
 
 if __name__ == "__main__":

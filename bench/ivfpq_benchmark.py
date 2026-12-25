@@ -12,9 +12,11 @@ n_centroids=256, kmeans_iters=20, pq_kmeans_iters=10.
 Outputs (in --out, default bench/results):
     ivfpq_scale.{json,csv}                build / latency / recall / memory
     ivfpq_sweep_nprobe.{json,csv}         nprobe recall-latency trade-off
+    ivfpq_sweep_rerank.{json,csv}         rerank_k recall-latency trade-off
     ivfpq_sweep_subquantizers.{json,csv}  code size vs recall
     ivfpq_sweep_centroids.{json,csv}      codebook size vs recall
-    ivfpq_recall_vs_latency.png, ivfpq_scaling.png, ivfpq_sweeps.png
+    ivfpq_recall_vs_latency.png, ivfpq_scaling.png, ivfpq_sweeps.png,
+    ivfpq_rerank.png
 """
 
 from __future__ import annotations
@@ -201,6 +203,43 @@ def run_sweep_subquantizers(args, dataset: str, out_dir: Path) -> list[dict]:
     return rows
 
 
+def run_sweep_rerank(args, datasets, out_dir: Path) -> list[dict]:
+    """Sweep rerank_k at the sweep size: build once per dataset, override rerank_k per query."""
+    rows = []
+    for name in datasets:
+        data, queries = make_dataset(name, args.sweep_size, args.dim, args.queries, args.data_seed)
+        engine, index, build_s = _build(
+            data, args, args.nlist, args.nprobe, args.n_subquantizers, args.n_centroids
+        )
+        exact_ms, exact_res = measure_search(lambda q, k: engine.search_exact(q, k), queries, args.k)
+        for rk in args.rerank_k_values:
+            ann_ms, ann_res = measure_search(
+                lambda q, k, rk=rk: engine.search_ann(q, k, nprobe=args.nprobe, rerank_k=rk),
+                queries,
+                args.k,
+            )
+            row = _row(
+                args, name, args.sweep_size, index, build_s, args.nprobe,
+                {
+                    "exact_ms": round(exact_ms, 5),
+                    "ann_ms": round(ann_ms, 5),
+                    "recall": round(recall_at_k(exact_res, ann_res, args.k), 5),
+                    "nlist": args.nlist,
+                },
+            )
+            row["rerank_k"] = rk
+            row.update(_memory(engine, index))
+            rows.append(row)
+            print(
+                f"[ivfpq rerank] {name:9s} rerank_k={rk:3d} recall={row['recall']:.4f} "
+                f"ann={row['ann_ms']:.3f}ms speedup={row['speedup']:.2f}x",
+                flush=True,
+            )
+    _write_json(out_dir / "ivfpq_sweep_rerank.json", rows)
+    _write_csv(out_dir / "ivfpq_sweep_rerank.csv", rows)
+    return rows
+
+
 def run_sweep_centroids(args, dataset: str, out_dir: Path) -> list[dict]:
     rows = []
     data, queries = make_dataset(dataset, args.sweep_size, args.dim, args.queries, args.data_seed)
@@ -255,6 +294,8 @@ def make_plots(out_dir: Path) -> None:
     scale = _read_json(out_dir / "ivfpq_scale.json")
     sweep_sub = _read_json(out_dir / "ivfpq_sweep_subquantizers.json")
     sweep_cent = _read_json(out_dir / "ivfpq_sweep_centroids.json")
+    rerank_path = out_dir / "ivfpq_sweep_rerank.json"
+    sweep_rerank = _read_json(rerank_path) if rerank_path.exists() else []
 
     if sweep_nprobe:
         fig, ax = plt.subplots(figsize=(6.5, 4.2))
@@ -348,6 +389,37 @@ def make_plots(out_dir: Path) -> None:
         fig.savefig(out_dir / "ivfpq_sweeps.png", dpi=150)
         plt.close(fig)
 
+    if sweep_rerank:
+        fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
+        for name in dict.fromkeys(r["dataset"] for r in sweep_rerank):
+            rows = sorted(
+                [r for r in sweep_rerank if r["dataset"] == name], key=lambda r: r["rerank_k"]
+            )
+            rks = [r["rerank_k"] for r in rows]
+            axes[0].plot(rks, [r["recall"] for r in rows], marker="o", label=name)
+            axes[1].plot(rks, [r["ann_ms"] for r in rows], marker="o", label=name)
+            for r in rows:
+                axes[0].annotate(
+                    f"{r['recall']:.3f}", (r["rerank_k"], r["recall"]),
+                    textcoords="offset points", xytext=(4, 4), fontsize=7,
+                )
+        axes[0].set_xlabel("rerank_k (top max(k, rerank_k) ADC candidates rescored exactly)")
+        axes[0].set_ylabel("Recall@10")
+        axes[0].set_title(
+            f"IVF-PQ exact rerank recall (n={sweep_rerank[0]['n']}, nprobe={sweep_rerank[0]['nprobe']})"
+        )
+        axes[0].set_ylim(0.0, 1.05)
+        axes[0].grid(True, alpha=0.3)
+        axes[0].legend()
+        axes[1].set_xlabel("rerank_k")
+        axes[1].set_ylabel("IVF-PQ query latency (ms)")
+        axes[1].set_title("IVF-PQ exact rerank latency")
+        axes[1].grid(True, alpha=0.3)
+        axes[1].legend()
+        fig.tight_layout()
+        fig.savefig(out_dir / "ivfpq_rerank.png", dpi=150)
+        plt.close(fig)
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="VectorForge IVF-PQ benchmarks")
@@ -366,6 +438,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-seed", type=int, default=DATA_SEED)
     parser.add_argument("--index-seed", type=int, default=INDEX_SEED)
     parser.add_argument("--nprobe-values", type=int, nargs="+", default=[1, 2, 4, 8, 16, 32, 64])
+    parser.add_argument("--rerank-k-values", type=int, nargs="+", default=[0, 50, 200])
     parser.add_argument("--n-subquantizers-values", type=int, nargs="+", default=[8, 16, 32])
     parser.add_argument("--n-centroids-values", type=int, nargs="+", default=[16, 64, 256])
     parser.add_argument("--datasets", nargs="+", default=["clustered", "gaussian"], choices=["clustered", "gaussian"])
@@ -384,6 +457,7 @@ def main(argv: list[str] | None = None) -> int:
         args.kmeans_iters = 10
         args.pq_kmeans_iters = 5
         args.nprobe_values = [1, 2, 4, 8]
+        args.rerank_k_values = [0, 5, 20]
         args.n_subquantizers_values = [4, 8]
         args.n_centroids_values = [4, 16]
 
@@ -391,6 +465,7 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     run_scale(args, args.datasets, args.sizes, out_dir)
     run_sweep_nprobe(args, args.datasets, out_dir)
+    run_sweep_rerank(args, args.datasets, out_dir)
     hard = "gaussian" if "gaussian" in args.datasets else args.datasets[-1]
     run_sweep_subquantizers(args, hard, out_dir)
     run_sweep_centroids(args, hard, out_dir)

@@ -198,6 +198,30 @@ class TestIvfFlat(unittest.TestCase):
         np.testing.assert_array_equal(centroids, centroids2)
         np.testing.assert_array_equal(labels, labels2)
 
+    def test_deleted_rows_and_filter_expand_probe(self):
+        X, _ = clustered(n=120)
+        engine = VectorForge(16, "cosine", seed=3)
+        engine.add_batch((f"v{i}", X[i], {"group": i % 3}) for i in range(len(X)))
+        engine.build_index("ivf", nlist=4, nprobe=1, kmeans_iters=10)
+        q = X[0]
+        label = engine.index._nearest_centroid(q)
+        rows = [int(r) for r in engine.index._lists[label]]
+        keep = set(rows[:2])
+        deleted = {f"v{row}" for row in rows if row not in keep}
+        for rid in deleted:
+            engine.delete(rid)
+        res = engine.search_ann(q, 5, nprobe=1)
+        self.assertEqual(len(res), 5)
+        self.assertTrue(all(rid not in deleted for rid, _ in res))
+        allowed = {
+            f"v{i}"
+            for i in range(len(X))
+            if f"v{i}" not in deleted and i % 3 == 1
+        }
+        filtered = engine.search_ann(q, 5, nprobe=1, filter={"group": 1})
+        self.assertEqual(len(filtered), min(5, len(allowed)))
+        self.assertTrue({rid for rid, _ in filtered} <= allowed)
+
 
 class TestIvfPersistence(unittest.TestCase):
     def _engine(self, with_index=True):

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .store import VectorStore, as_vector
+from .store import VectorStore, as_vector, filter_predicate
 
 
 def validate_k(k) -> int:
@@ -57,16 +57,33 @@ class BruteForceIndex:
     def __init__(self, store: VectorStore):
         self.store = store
 
-    def _scores(self, query: np.ndarray) -> np.ndarray:
-        return score_vectors(self.store.vectors, query, self.store.metric)
+    def _scores(self, query: np.ndarray, rows: np.ndarray | None = None) -> np.ndarray:
+        vectors = self.store.vectors if rows is None else self.store.vectors[rows]
+        return score_vectors(vectors, query, self.store.metric)
 
-    def search(self, query, k: int = 10) -> list[tuple[str, float]]:
+    def search(self, query, k: int = 10, filter=None) -> list[tuple[str, float]]:
+        """Exact top-k among alive rows matching ``filter``.
+
+        ``filter`` is a metadata dict (every key must be present and equal) or
+        a ``callable(metadata, id) -> bool``; it is combined with the alive
+        mask.  Ties are broken by ascending row index, and if fewer than ``k``
+        rows are allowed all of them are returned.
+        """
         k = validate_k(k)
         q = as_vector(query, self.store.dim)
-        n = len(self.store)
-        if k == 0 or n == 0:
+        predicate = filter_predicate(self.store, filter)
+        if k == 0 or len(self.store) == 0:
             return []
-        scores = self._scores(q)
+        if predicate is None:
+            rows = np.flatnonzero(self.store.alive)
+        else:
+            rows = np.fromiter(
+                (row for row in range(len(self.store)) if predicate(row)),
+                dtype=np.int64,
+            )
+        if len(rows) == 0:
+            return []
+        scores = self._scores(q, rows)
         higher_is_better = self.store.metric in ("cosine", "dot")
         chosen = select_top_k(scores, k, higher_is_better)
-        return [(self.store.id_at(int(row)), float(scores[row])) for row in chosen]
+        return [(self.store.id_at(int(rows[i])), float(scores[i])) for i in chosen]
