@@ -340,5 +340,270 @@ class TestCLI(unittest.TestCase):
             self.assertIn("unknown id", err)
 
 
+class TestLshSqCLI(unittest.TestCase):
+    def _clustered_files(self, tmp, n=80, dim=8, seed=3, noise=0.05):
+        rng = np.random.default_rng(seed)
+        centers = rng.normal(size=(4, dim)).astype(np.float32)
+        points = (
+            centers[rng.integers(0, 4, n)] + noise * rng.normal(size=(n, dim))
+        ).astype(np.float32)
+        npy = os.path.join(tmp, "v.npy")
+        ids = os.path.join(tmp, "ids.txt")
+        np.save(npy, points)
+        with open(ids, "w") as f:
+            f.write("\n".join(f"v{i}" for i in range(n)) + "\n")
+        return points, npy, ids
+
+    def test_lsh_build_search_info_and_incremental(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "db.vf")
+            points, npy, ids = self._clustered_files(tmp, n=80)
+            self.assertEqual(run_cli("create", path, "--dim", "8", "--metric", "cosine")[0], 0)
+            code, _, err = run_cli("add-batch", path, "--vectors", npy, "--ids", ids)
+            self.assertEqual(code, 0, err)
+            code, out, err = run_cli(
+                "build", path, "--type", "lsh", "--n-tables", "4", "--hash-bits", "6",
+                "--probe", "1", "--seed", "9",
+            )
+            self.assertEqual(code, 0, err)
+            built = json.loads(out)
+            self.assertEqual(built["built"], "lsh")
+            self.assertEqual(
+                (built["n_tables"], built["hash_bits"], built["probe"], built["seed"]),
+                (4, 6, 1, 9),
+            )
+            self.assertEqual(built["stored"], 80)
+            self.assertGreater(built["buckets"], 0)
+            self.assertGreater(built["memory_bytes"], 0)
+            info = json.loads(run_cli("info", path)[1])
+            self.assertEqual(info["index_type"], "lsh")
+            self.assertEqual(info["index"]["type"], "lsh")
+            self.assertEqual(info["index"]["n_tables"], 4)
+            self.assertEqual(info["index"]["hash_bits"], 6)
+            self.assertEqual(info["index"]["probe"], 1)
+            self.assertEqual(info["index"]["seed"], 9)
+
+            query = json.dumps(points[5].tolist())
+            code, out, err = run_cli(
+                "search", path, "--vector", query, "-k", "5", "--mode", "ann", "--probe", "6"
+            )
+            self.assertEqual(code, 0, err)
+            res = json.loads(out)
+            self.assertEqual(res["mode"], "ann")
+            self.assertEqual(res["index_type"], "lsh")
+            self.assertEqual(res["results"][0]["id"], "v5")
+            self.assertEqual(len(res["results"]), 5)
+            self.assertEqual(len({r["id"] for r in res["results"]}), 5)
+            self.assertAlmostEqual(res["results"][0]["score"], 1.0, places=5)
+            # auto mode uses the built LSH index
+            code, out, err = run_cli("search", path, "--vector", query, "-k", "3")
+            self.assertEqual(code, 0, err)
+            payload = json.loads(out)
+            self.assertEqual((payload["mode"], payload["index_type"]), ("ann", "lsh"))
+            self.assertEqual(len(payload["results"]), 3)
+            # incremental add stays in sync with the persisted LSH state
+            new_vec = (points[5] + 0.01).astype(np.float32)
+            code, _, err = run_cli(
+                "add", path, "--id", "new", "--vector", json.dumps(new_vec.tolist())
+            )
+            self.assertEqual(code, 0, err)
+            code, out, err = run_cli(
+                "search", path, "--vector", json.dumps(new_vec.tolist()), "-k", "10",
+                "--mode", "ann", "--probe", "6",
+            )
+            self.assertEqual(code, 0, err)
+            payload = json.loads(out)
+            self.assertEqual(payload["results"][0]["id"], "new")
+            self.assertIn("new", [r["id"] for r in payload["results"]])
+            info = json.loads(run_cli("info", path)[1])
+            self.assertEqual((info["count"], info["index"]["stored"]), (81, 81))
+            self.assertGreater(info["index"]["memory_bytes"], 0)
+
+    def test_lsh_cli_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "db.vf")
+            points, npy, ids = self._clustered_files(tmp, n=20, dim=8, seed=1, noise=0.3)
+            self.assertEqual(run_cli("create", path, "--dim", "8", "--metric", "cosine")[0], 0)
+            self.assertEqual(run_cli("add-batch", path, "--vectors", npy, "--ids", ids)[0], 0)
+            # search flags on a database without any index
+            code, _, err = run_cli(
+                "search", path, "--vector", json.dumps(points[0].tolist()), "--probe", "1"
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("--probe", err)
+            for flags, needle in (
+                (["--type", "lsh", "--n-tables", "0"], "n_tables"),
+                (["--type", "lsh", "--hash-bits", "0"], "hash_bits"),
+                (["--type", "lsh", "--hash-bits", "65"], "hash_bits"),
+                (["--type", "lsh", "--probe", "-1"], "probe"),
+                (["--type", "lsh", "--bits", "4"], "bits"),
+                (["--type", "lsh", "--rerank-k", "2"], "rerank_k"),
+                (["--type", "sq", "--n-tables", "2"], "n_tables"),
+                (["--type", "sq", "--hash-bits", "6"], "hash_bits"),
+                (["--type", "sq", "--probe", "1"], "probe"),
+                (["--type", "sq", "--bits", "3"], "bits must be 4 or 8"),
+                (["--type", "sq", "--rerank-k", "2"], "rerank_k"),
+                (["--type", "hnsw", "--bits", "4"], "bits"),
+                (["--type", "ivf", "--hash-bits", "4"], "hash_bits"),
+            ):
+                with self.subTest(flags=flags):
+                    code, out, err = run_cli("build", path, *flags)
+                    self.assertEqual(code, 1, err)
+                    self.assertEqual(out, "")
+                    self.assertIn(needle, err)
+            for argv in (
+                ("build", path, "--type", "lsh", "--hash-bits", "many"),
+                ("build", path, "--type", "sq", "--bits", "many"),
+            ):
+                with self.assertRaises(SystemExit) as caught:
+                    run_cli(*argv)
+                self.assertEqual(caught.exception.code, 2)
+            # still no index after all rejected builds
+            self.assertNotIn("index_type", json.loads(run_cli("info", path)[1]))
+
+            code, _, err = run_cli(
+                "build", path, "--type", "lsh", "--n-tables", "2", "--hash-bits", "4",
+                "--probe", "0", "--seed", "5",
+            )
+            self.assertEqual(code, 0, err)
+            for flag in ("--ef-search", "--nprobe"):
+                with self.subTest(flag=flag):
+                    code, _, err = run_cli(
+                        "search", path, "--vector", json.dumps(points[0].tolist()), flag, "5"
+                    )
+                    self.assertEqual(code, 1)
+                    self.assertIn(flag, err)
+            code, _, err = run_cli(
+                "search", path, "--vector", json.dumps(points[0].tolist()), "--probe", "-1"
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("probe", err)
+            code, out, err = run_cli(
+                "search", path, "--vector", json.dumps(points[0].tolist()), "-k", "5"
+            )
+            self.assertEqual(code, 0, err)
+            self.assertEqual(len(json.loads(out)["results"]), 5)
+
+            # rebuild as SQ replaces LSH; LSH/IVF/HNSW-only flags are rejected
+            code, out, err = run_cli("build", path, "--type", "sq", "--bits", "4")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out)["built"], "sq")
+            info = json.loads(run_cli("info", path)[1])
+            self.assertEqual(info["index_type"], "sq")
+            self.assertNotIn("lsh", info)
+            for flag in ("--probe", "--ef-search", "--nprobe"):
+                with self.subTest(flag=flag):
+                    code, _, err = run_cli(
+                        "search", path, "--vector", json.dumps(points[0].tolist()), flag, "1"
+                    )
+                    self.assertEqual(code, 1)
+                    self.assertIn(flag, err)
+            # exact mode still works without using the index
+            code, out, err = run_cli(
+                "search", path, "--vector", json.dumps(points[0].tolist()), "-k", "3",
+                "--mode", "exact",
+            )
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out)["mode"], "exact")
+
+    def test_sq_build_search_info_and_incremental(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "db.vf")
+            points, npy, ids = self._clustered_files(tmp, n=100, dim=8, seed=4, noise=0.02)
+            self.assertEqual(run_cli("create", path, "--dim", "8", "--metric", "cosine")[0], 0)
+            code, _, err = run_cli("add-batch", path, "--vectors", npy, "--ids", ids)
+            self.assertEqual(code, 0, err)
+            code, out, err = run_cli("build", path, "--type", "sq", "--bits", "4")
+            self.assertEqual(code, 0, err)
+            built = json.loads(out)
+            self.assertEqual(built["built"], "sq")
+            self.assertEqual(
+                (built["bits"], built["levels"], built["packed"], built["fitted"]),
+                (4, 16, True, True),
+            )
+            self.assertEqual(built["stored"], 100)
+            self.assertEqual(built["codes_shape"], [100, 4])
+            self.assertEqual(built["codes_bytes"], 100 * 4)
+            self.assertEqual(built["codebook_bytes"], 2 * 8 * 8)
+            self.assertEqual(
+                built["memory_bytes"],
+                built["codebook_bytes"] + built["codes_bytes"] + 100 * 8 + 100,
+            )
+            info = json.loads(run_cli("info", path)[1])
+            self.assertEqual(info["index_type"], "sq")
+            self.assertEqual(info["index"]["type"], "sq")
+            self.assertEqual(info["index"]["bits"], 4)
+            self.assertEqual(info["index"]["codes_shape"], [100, 4])
+
+            query = json.dumps(points[7].tolist())
+            code, out, err = run_cli(
+                "search", path, "--vector", query, "-k", "5", "--mode", "ann"
+            )
+            self.assertEqual(code, 0, err)
+            payload = json.loads(out)
+            self.assertEqual((payload["mode"], payload["index_type"]), ("ann", "sq"))
+            self.assertEqual(len(payload["results"]), 5)
+            self.assertEqual(len({r["id"] for r in payload["results"]}), 5)
+            for r in payload["results"]:
+                self.assertGreaterEqual(r["score"], -1.0)
+                self.assertLessEqual(r["score"], 1.0)
+            code, out, err = run_cli("search", path, "--vector", query, "-k", "3")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out)["mode"], "ann")
+            self.assertEqual(json.loads(out)["index_type"], "sq")
+
+            # incremental add is encoded against the existing affine ranges
+            new_vec = (points[7] + 0.01).astype(np.float32)
+            code, _, err = run_cli(
+                "add", path, "--id", "new", "--vector", json.dumps(new_vec.tolist())
+            )
+            self.assertEqual(code, 0, err)
+            code, out, err = run_cli(
+                "search", path, "--vector", json.dumps(new_vec.tolist()), "-k", "200",
+                "--mode", "ann",
+            )
+            self.assertEqual(code, 0, err)
+            payload = json.loads(out)
+            self.assertIn("new", [r["id"] for r in payload["results"]])
+            self.assertEqual(len(payload["results"]), 101)
+            info = json.loads(run_cli("info", path)[1])
+            self.assertEqual((info["count"], info["index"]["stored"]), (101, 101))
+            self.assertEqual(info["index"]["codes_shape"], [101, 4])
+            self.assertEqual(info["index"]["codes_bytes"], 101 * 4)
+
+            # rebuilding SQ without --bits keeps the stored 4 bits; override to 8
+            code, out, err = run_cli("build", path, "--type", "sq")
+            self.assertEqual(code, 0, err)
+            built = json.loads(out)
+            self.assertEqual((built["bits"], built["packed"], built["levels"]), (4, True, 16))
+            code, out, err = run_cli("build", path, "--type", "sq", "--bits", "8")
+            self.assertEqual(code, 0, err)
+            built = json.loads(out)
+            self.assertEqual((built["bits"], built["packed"], built["levels"]), (8, False, 256))
+            self.assertEqual(built["codes_shape"], [101, 8])
+            self.assertEqual(built["codes_bytes"], 101 * 8)
+            info = json.loads(run_cli("info", path)[1])
+            self.assertEqual(info["index"]["bits"], 8)
+            # with 8-bit codes the stored point is recovered as the top result
+            code, out, err = run_cli(
+                "search", path, "--vector", query, "-k", "5", "--mode", "ann"
+            )
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out)["results"][0]["id"], "v7")
+            # search has no --bits flag; argparse rejects it
+            with self.assertRaises(SystemExit) as caught:
+                run_cli("search", path, "--vector", query, "-k", "5", "--bits", "4")
+            self.assertEqual(caught.exception.code, 2)
+            # rebuilding as LSH clears the SQ state
+            code, out, err = run_cli(
+                "build", path, "--type", "lsh", "--n-tables", "2", "--hash-bits", "4",
+                "--probe", "0",
+            )
+            self.assertEqual(code, 0, err)
+            info = json.loads(run_cli("info", path)[1])
+            self.assertEqual(info["index_type"], "lsh")
+            self.assertNotIn("sq", info)
+
+
 if __name__ == "__main__":
     unittest.main()

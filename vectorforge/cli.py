@@ -10,7 +10,10 @@ Examples:
     python -m vectorforge build db.vf --type ivf --nlist 64 --nprobe 8 --kmeans-iters 20
     python -m vectorforge build db.vf --type ivf_pq --nlist 64 --nprobe 8 --n-subquantizers 8 --n-centroids 256
     python -m vectorforge build db.vf --type ivf_pq --rerank-k 50   # exact rerank of ADC shortlist
+    python -m vectorforge build db.vf --type lsh --n-tables 8 --hash-bits 8 --probe 1 --seed 42
+    python -m vectorforge build db.vf --type sq --bits 4   # 4-bit packed or 8-bit codes
     python -m vectorforge search db.vf --vector "[1, 2, 3]" -k 5 [--mode auto|exact|ann]
+    python -m vectorforge search db.vf --vector "[1, 2, 3]" -k 5 --probe 2   # LSH Hamming radius
     python -m vectorforge search db.vf --vector "[1, 2, 3]" --filter '{"color": "red"}'
     python -m vectorforge info db.vf
 """
@@ -141,13 +144,17 @@ def _cmd_build(args) -> int:
         n_centroids=args.n_centroids,
         pq_kmeans_iters=args.pq_kmeans_iters,
         rerank_k=args.rerank_k,
+        n_tables=args.n_tables,
+        hash_bits=args.hash_bits,
+        probe=args.probe,
+        bits=args.bits,
     )
     elapsed = time.perf_counter() - started
     engine.save(args.path)
     result = index.meta()
     result.pop("type", None)
-    result.pop("levels", None)  # per-node levels are too verbose for the CLI summary
     if isinstance(index, HnswIndex):
+        result.pop("levels", None)  # per-node levels are too verbose for the CLI summary
         result["edges"] = index.edge_count()
     print(
         json.dumps(
@@ -173,12 +180,21 @@ def _cmd_search(args) -> int:
         mode = "ann" if engine.has_index else "exact"
     if mode == "ann" and not engine.has_index:
         raise ValueError("this database has no ANN index; run 'build' first or use --mode exact")
-    if engine.index_type in ("ivf", "ivf_pq") and args.ef_search is not None:
-        raise ValueError(
-            "--ef-search applies only to HNSW indexes; use --nprobe for IVF/IVF-PQ"
-        )
-    if engine.index_type == "hnsw" and args.nprobe is not None:
-        raise ValueError("--nprobe applies only to IVF/IVF-PQ indexes; use --ef-search for HNSW")
+    index_type = engine.index_type
+    if args.ef_search is not None and index_type != "hnsw":
+        if index_type in ("ivf", "ivf_pq"):
+            raise ValueError(
+                "--ef-search applies only to HNSW indexes; use --nprobe for IVF/IVF-PQ"
+            )
+        raise ValueError("--ef-search applies only to HNSW indexes")
+    if args.nprobe is not None and index_type not in ("ivf", "ivf_pq"):
+        if index_type == "hnsw":
+            raise ValueError(
+                "--nprobe applies only to IVF/IVF-PQ indexes; use --ef-search for HNSW"
+            )
+        raise ValueError("--nprobe applies only to IVF/IVF-PQ indexes")
+    if args.probe is not None and index_type != "lsh":
+        raise ValueError("--probe applies only to LSH indexes")
     started = time.perf_counter()
     results = engine.search(
         query,
@@ -186,6 +202,7 @@ def _cmd_search(args) -> int:
         mode=mode,
         ef_search=args.ef_search,
         nprobe=args.nprobe,
+        probe=args.probe,
         filter=filter_spec,
     )
     elapsed_ms = (time.perf_counter() - started) * 1000.0
@@ -262,9 +279,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ids", required=True, help="text file with one id per line")
     p.set_defaults(func=_cmd_add_batch)
 
-    p = sub.add_parser("build", help="build (or rebuild) an ANN index: HNSW, IVF-Flat or IVF-PQ")
+    p = sub.add_parser(
+        "build", help="build (or rebuild) an ANN index: HNSW, IVF-Flat, IVF-PQ, LSH or SQ"
+    )
     p.add_argument("path")
-    p.add_argument("--type", choices=("hnsw", "ivf", "ivf_pq"), default="hnsw", dest="index_type",
+    p.add_argument("--type", choices=("hnsw", "ivf", "ivf_pq", "lsh", "sq"), default="hnsw", dest="index_type",
                    help="index type (default hnsw)")
     add_hnsw_build_params(p, with_defaults=False)
     p.add_argument("--nlist", type=int, default=None, help="IVF: number of k-means clusters (default 64)")
@@ -278,6 +297,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="IVF-PQ: max Lloyd iterations per PQ subspace (default 10)")
     p.add_argument("--rerank-k", type=int, default=None,
                    help="IVF-PQ: exactly rerank the top max(k, rerank_k) ADC candidates (default 0 = pure ADC)")
+    p.add_argument("--n-tables", type=int, default=None,
+                   help="LSH: number of independent hash tables (default 8)")
+    p.add_argument("--hash-bits", type=int, default=None,
+                   help="LSH: sign bits (hyperplanes) per table (default 8)")
+    p.add_argument("--probe", type=int, default=None,
+                   help="LSH: Hamming radius of buckets probed per table (default 1)")
+    p.add_argument("--bits", type=int, default=None,
+                   help="SQ: per-dimension code width, 4 (packed) or 8 (default 8)")
     p.set_defaults(func=_cmd_build)
 
     p = sub.add_parser("search", help="search a database")
@@ -287,6 +314,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mode", choices=("auto", "exact", "ann"), default="auto")
     p.add_argument("--ef-search", type=int, default=None, help="HNSW: override search beam width")
     p.add_argument("--nprobe", type=int, default=None, help="IVF/IVF-PQ: override number of probed lists")
+    p.add_argument("--probe", type=int, default=None,
+                   help="LSH: override the Hamming radius of buckets probed per table")
     p.add_argument("--filter", default=None, help='JSON object; keep only rows whose metadata contains every key/value, e.g. \'{"color": "red"}\'')
     p.set_defaults(func=_cmd_search)
 

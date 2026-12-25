@@ -1,9 +1,10 @@
 """VectorForge facade: store + exact search + optional ANN index, one .vf file.
 
-Three ANN index types can be attached: HNSW (``HnswIndex``), IVF-Flat
-(``IvfFlatIndex``) or IVF-PQ (``IvfPqIndex``, coarse IVF + residual product
-quantization).  They all read vectors from the shared ``VectorStore`` and
-receive new rows incrementally through ``insert_row``.
+Five ANN index types can be attached: HNSW (``HnswIndex``), IVF-Flat
+(``IvfFlatIndex``), IVF-PQ (``IvfPqIndex``, coarse IVF + residual product
+quantization), random-hyperplane LSH (``LshIndex``) or flat scalar
+quantization (``SqIndex``).  They all read vectors from the shared
+``VectorStore`` and receive new rows incrementally through ``insert_row``.
 
 ``len(engine)`` is the number of stored rows including tombstones;
 ``active_count`` is the number of alive (searchable) rows and
@@ -18,7 +19,8 @@ File layout (all little-endian, version 4):
         "metadata": list of count JSON metadata objects,
         "alive": list of count booleans,
         "hnsw": metadata or null, "ivf": metadata or null,
-        "ivf_pq": metadata or null (includes "rerank_k", default 0 for old files)
+        "ivf_pq": metadata or null (includes "rerank_k", default 0 for old files),
+        "lsh": metadata or null, "sq": metadata or null
     count * dim float32 vectors
     index state (only if an index is present):
         HNSW: per node, per layer: uint32 neighbour count + uint32 row ids
@@ -27,8 +29,13 @@ File layout (all little-endian, version 4):
         IVF-PQ: uint32 cluster count + clusters*dim float32 coarse centroids
               + count uint32 labels + count*n_subquantizers codes
               + PQ codebooks (n_subquantizers*n_centroids*sub_dim float32)
+        LSH: n_tables*hash_bits*hyperplane_dim float64 hyperplanes
+             + count*n_tables uint64 signatures
+        SQ: (if fitted) 2*dim float64 lo/step + count*packed_width uint8 codes
 Version 1 (HNSW only), version 2 (HNSW/IVF) and version 3 (IVF-PQ) files are
 still readable; they load with metadata ``{}`` for every row and all rows alive.
+Version 4 files written before LSH/SQ existed (no "lsh"/"sq" keys) are
+readable too; the two optional keys extend version 4 without a version bump.
 """
 
 from __future__ import annotations
@@ -44,8 +51,10 @@ from .brute import BruteForceIndex, validate_k
 from .hnsw import HnswIndex
 from .ivf import DEFAULT_KMEANS_ITERS, DEFAULT_NLIST, DEFAULT_NPROBE, IvfFlatIndex
 from .ivfpq import IvfPqIndex
+from .lsh import DEFAULT_HASH_BITS, DEFAULT_N_TABLES, DEFAULT_PROBE, LshIndex
 from .metrics import validate_metric
 from .pq import DEFAULT_N_CENTROIDS, DEFAULT_N_SUBQUANTIZERS, DEFAULT_PQ_KMEANS_ITERS
+from .sq import DEFAULT_SQ_BITS, SqIndex
 from .store import VectorStore
 
 FILE_MAGIC = b"VFORGE1\n"
@@ -78,8 +87,12 @@ class VectorForge:
         self.pq_n_centroids = DEFAULT_N_CENTROIDS
         self.pq_kmeans_iters = DEFAULT_PQ_KMEANS_ITERS
         self.ivf_pq_rerank_k = 0
+        self.lsh_n_tables = DEFAULT_N_TABLES
+        self.lsh_hash_bits = DEFAULT_HASH_BITS
+        self.lsh_probe = DEFAULT_PROBE
+        self.sq_bits = DEFAULT_SQ_BITS
         self.seed = int(seed)
-        self._index: HnswIndex | IvfFlatIndex | IvfPqIndex | None = None
+        self._index: HnswIndex | IvfFlatIndex | IvfPqIndex | LshIndex | SqIndex | None = None
 
     # ---------------------------------------------------------------- helpers
     @property
@@ -116,10 +129,14 @@ class VectorForge:
             return "hnsw"
         if isinstance(self._index, IvfFlatIndex):
             return "ivf"
-        return "ivf_pq"
+        if isinstance(self._index, IvfPqIndex):
+            return "ivf_pq"
+        if isinstance(self._index, LshIndex):
+            return "lsh"
+        return "sq"
 
     @property
-    def index(self) -> HnswIndex | IvfFlatIndex | IvfPqIndex | None:
+    def index(self) -> HnswIndex | IvfFlatIndex | IvfPqIndex | LshIndex | SqIndex | None:
         return self._index
 
     # ------------------------------------------------------------------ write
@@ -165,12 +182,29 @@ class VectorForge:
         n_centroids: int | None = None,
         pq_kmeans_iters: int | None = None,
         rerank_k: int | None = None,
-    ) -> HnswIndex | IvfFlatIndex | IvfPqIndex:
-        """Build (or rebuild) an ANN index: ``"hnsw"``, ``"ivf"`` or ``"ivf_pq"``."""
-        if index_type not in ("hnsw", "ivf", "ivf_pq"):
-            raise ValueError("index_type must be 'hnsw', 'ivf' or 'ivf_pq'")
+        n_tables: int | None = None,
+        hash_bits: int | None = None,
+        probe: int | None = None,
+        bits: int | None = None,
+    ) -> HnswIndex | IvfFlatIndex | IvfPqIndex | LshIndex | SqIndex:
+        """Build (or rebuild) an ANN index.
+
+        ``index_type`` is ``"hnsw"``, ``"ivf"``, ``"ivf_pq"``, ``"lsh"`` or
+        ``"sq"``.  ``n_tables``/``hash_bits``/``probe`` apply only to LSH;
+        ``bits`` (4 or 8) applies only to SQ.  Other index types reject them.
+        """
+        if index_type not in ("hnsw", "ivf", "ivf_pq", "lsh", "sq"):
+            raise ValueError("index_type must be 'hnsw', 'ivf', 'ivf_pq', 'lsh' or 'sq'")
         if rerank_k is not None and index_type != "ivf_pq":
             raise ValueError("rerank_k applies only to index_type='ivf_pq'")
+        for name, value, owner in (
+            ("n_tables", n_tables, "lsh"),
+            ("hash_bits", hash_bits, "lsh"),
+            ("probe", probe, "lsh"),
+            ("bits", bits, "sq"),
+        ):
+            if value is not None and index_type != owner:
+                raise ValueError(f"{name} applies only to index_type={owner!r}")
         use_seed = self.seed if seed is None else seed
         if index_type == "hnsw":
             index = HnswIndex(
@@ -196,7 +230,7 @@ class VectorForge:
             self.ivf_nlist = index.nlist
             self.ivf_nprobe = index.nprobe
             self.ivf_kmeans_iters = index.kmeans_iters
-        else:
+        elif index_type == "ivf_pq":
             index = IvfPqIndex(
                 self.store,
                 nlist=self.ivf_nlist if nlist is None else nlist,
@@ -220,7 +254,24 @@ class VectorForge:
             self.pq_n_centroids = index.n_centroids
             self.pq_kmeans_iters = index.pq_kmeans_iters
             self.ivf_pq_rerank_k = index.rerank_k
-        self.seed = index.seed
+        elif index_type == "lsh":
+            index = LshIndex(
+                self.store,
+                n_tables=self.lsh_n_tables if n_tables is None else n_tables,
+                hash_bits=self.lsh_hash_bits if hash_bits is None else hash_bits,
+                probe=self.lsh_probe if probe is None else probe,
+                seed=use_seed,
+            )
+            index.build()
+            self.lsh_n_tables = index.n_tables
+            self.lsh_hash_bits = index.hash_bits
+            self.lsh_probe = index.probe
+        else:
+            index = SqIndex(self.store, bits=self.sq_bits if bits is None else bits)
+            index.build()
+            self.sq_bits = index.bits
+        if hasattr(index, "seed"):
+            self.seed = index.seed
         self._index = index
         return index
 
@@ -233,14 +284,16 @@ class VectorForge:
         ef_search: int | None = None,
         nprobe: int | None = None,
         rerank_k: int | None = None,
+        probe: int | None = None,
         filter=None,
     ) -> list[tuple[str, float]]:
         """Return ``[(id, score), ...]`` best first.
 
-        mode: "exact" (brute force), "ann" (the built ANN index: HNSW, IVF or IVF-PQ)
-        or "auto" (use the index if one is built, otherwise exact search).
-        ``ef_search`` applies to HNSW, ``nprobe`` to IVF and IVF-PQ, and
-        ``rerank_k`` to IVF-PQ (overrides the index's stored rerank_k for this query).
+        mode: "exact" (brute force), "ann" (the built ANN index: HNSW, IVF,
+        IVF-PQ, LSH or SQ) or "auto" (use the index if one is built, otherwise
+        exact search).  ``ef_search`` applies to HNSW, ``nprobe`` to IVF and
+        IVF-PQ, ``rerank_k`` to IVF-PQ and ``probe`` to LSH (overrides the
+        index's stored value for this query).
         ``filter`` is a metadata dict (subset equality: every key must be
         present with an equal value) or ``callable(metadata, id) -> bool``;
         it is combined with the alive mask in every mode.  Deleted rows are
@@ -259,11 +312,31 @@ class VectorForge:
         if isinstance(self._index, HnswIndex):
             if rerank_k is not None:
                 raise ValueError("rerank_k applies only to IVF-PQ indexes")
+            if probe is not None:
+                raise ValueError("probe applies only to LSH indexes")
             return self._index.search(query, k, ef_search=ef_search, filter=filter)
         if isinstance(self._index, IvfFlatIndex):
             if rerank_k is not None:
                 raise ValueError("rerank_k applies only to IVF-PQ indexes")
+            if probe is not None:
+                raise ValueError("probe applies only to LSH indexes")
             return self._index.search(query, k, nprobe=nprobe, filter=filter)
+        if isinstance(self._index, LshIndex):
+            if rerank_k is not None:
+                raise ValueError("rerank_k applies only to IVF-PQ indexes")
+            if nprobe is not None:
+                raise ValueError("nprobe applies only to IVF/IVF-PQ indexes")
+            return self._index.search(query, k, probe=probe, filter=filter)
+        if isinstance(self._index, SqIndex):
+            if rerank_k is not None:
+                raise ValueError("rerank_k applies only to IVF-PQ indexes")
+            if nprobe is not None:
+                raise ValueError("nprobe applies only to IVF/IVF-PQ indexes")
+            if probe is not None:
+                raise ValueError("probe applies only to LSH indexes")
+            return self._index.search(query, k, filter=filter)
+        if probe is not None:
+            raise ValueError("probe applies only to LSH indexes")
         return self._index.search(query, k, nprobe=nprobe, rerank_k=rerank_k, filter=filter)
 
     def search_exact(self, query, k: int = 10, filter=None) -> list[tuple[str, float]]:
@@ -276,6 +349,7 @@ class VectorForge:
         ef_search: int | None = None,
         nprobe: int | None = None,
         rerank_k: int | None = None,
+        probe: int | None = None,
         filter=None,
     ) -> list[tuple[str, float]]:
         return self.search(
@@ -285,6 +359,7 @@ class VectorForge:
             ef_search=ef_search,
             nprobe=nprobe,
             rerank_k=rerank_k,
+            probe=probe,
             filter=filter,
         )
 
@@ -311,6 +386,8 @@ class VectorForge:
         hnsw = self._index if isinstance(self._index, HnswIndex) else None
         ivf = self._index if isinstance(self._index, IvfFlatIndex) else None
         ivfpq = self._index if isinstance(self._index, IvfPqIndex) else None
+        lsh = self._index if isinstance(self._index, LshIndex) else None
+        sq = self._index if isinstance(self._index, SqIndex) else None
         header = {
             "format": "vectorforge",
             "version": FILE_VERSION,
@@ -323,6 +400,8 @@ class VectorForge:
             "hnsw": hnsw.meta() if hnsw is not None else None,
             "ivf": ivf.meta() if ivf is not None else None,
             "ivf_pq": ivfpq.meta() if ivfpq is not None else None,
+            "lsh": lsh.meta() if lsh is not None else None,
+            "sq": sq.meta() if sq is not None else None,
         }
         header_bytes = json.dumps(header, ensure_ascii=False).encode("utf-8")
         tmp = path.with_name(path.name + ".tmp")
@@ -338,6 +417,10 @@ class VectorForge:
                     ivf.write_state(f)
                 elif ivfpq is not None:
                     ivfpq.write_state(f)
+                elif lsh is not None:
+                    lsh.write_state(f)
+                elif sq is not None:
+                    sq.write_state(f)
             os.replace(tmp, path)
         except BaseException:
             try:
@@ -399,7 +482,9 @@ class VectorForge:
             hnsw_meta = header.get("hnsw")
             ivf_meta = header.get("ivf") if version >= 2 else None
             ivfpq_meta = header.get("ivf_pq") if version >= 3 else None
-            if sum(m is not None for m in (hnsw_meta, ivf_meta, ivfpq_meta)) > 1:
+            lsh_meta = header.get("lsh") if version >= 4 else None
+            sq_meta = header.get("sq") if version >= 4 else None
+            if sum(m is not None for m in (hnsw_meta, ivf_meta, ivfpq_meta, lsh_meta, sq_meta)) > 1:
                 raise ValueError("corrupt file: multiple indexes present")
             if hnsw_meta is not None:
                 if not isinstance(hnsw_meta, dict):
@@ -432,4 +517,19 @@ class VectorForge:
                 engine.pq_kmeans_iters = ivfpq.pq_kmeans_iters
                 engine.ivf_pq_rerank_k = ivfpq.rerank_k
                 engine.seed = ivfpq.seed
+            elif lsh_meta is not None:
+                if not isinstance(lsh_meta, dict):
+                    raise ValueError("corrupt file: bad index metadata")
+                lsh = LshIndex.from_state(engine.store, lsh_meta, f)
+                engine._index = lsh
+                engine.lsh_n_tables = lsh.n_tables
+                engine.lsh_hash_bits = lsh.hash_bits
+                engine.lsh_probe = lsh.probe
+                engine.seed = lsh.seed
+            elif sq_meta is not None:
+                if not isinstance(sq_meta, dict):
+                    raise ValueError("corrupt file: bad index metadata")
+                sq = SqIndex.from_state(engine.store, sq_meta, f)
+                engine._index = sq
+                engine.sq_bits = sq.bits
         return engine
