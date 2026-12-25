@@ -1,0 +1,149 @@
+{
+  "timestamp_utc": "2026-12-25T19:49:12Z",
+  "platform": "macOS-27.4-arm64-arm-64bit-Mach-O",
+  "machine": "arm64",
+  "processor": "arm",
+  "cpu": "Apple M4",
+  "cpu_count": 10,
+  "python": "3.14.7",
+  "numpy": "2.5.2",
+  "dataset": {
+    "dim": 128,
+    "metric": "cosine",
+    "k": 10,
+    "data_seed": 42,
+    "hnsw_seed": 7,
+    "cluster_centers": 64,
+    "cluster_noise": 0.15
+  },
+  "macos_version": "27.4",
+  "ram_bytes": 25769803776,
+  "ram_gib": 24.0,
+  "peak_rss_bytes": 7496089600,
+  "native": {
+    "available": true,
+    "enabled": true,
+    "path": "/Users/anuragkrishnavennela/Projects/ACM/vectorforge/_native_build/libvectorforge_native.so",
+    "load_error": null,
+    "disabled_by_env": null
+  },
+  "native_note": "This run used the optional ctypes native helper where core applies it (IVF-PQ ADC and SQ query paths; cosine exact and IVF-Flat are NumPy-only). Set VECTORFORGE_DISABLE_NATIVE=1 to rerun on the pure-NumPy fallback; no 1M fallback timings are included in this file. The committed 100k ablation in bench/results/optimization_scale.json is cited under fallback_reference_100k.",
+  "fallback_reference_100k": {
+    "ivf_pq_rerank200": {
+      "fallback_ms": 0.94515,
+      "native_ms": 0.67311
+    },
+    "sq8": {
+      "fallback_ms": 42.83883,
+      "native_ms": 6.99634
+    }
+  },
+  "args": {
+    "out": "bench/results_1m",
+    "n": 1000000,
+    "dim": 128,
+    "queries": 100,
+    "warmup": 5,
+    "k": 10,
+    "datasets": [
+      "clustered",
+      "gaussian"
+    ],
+    "data_seed": 42,
+    "index_seed": 7,
+    "nlist": 64,
+    "nprobe": 8,
+    "kmeans_iters": 20,
+    "n_subquantizers": 16,
+    "n_centroids": 256,
+    "pq_kmeans_iters": 10,
+    "rerank_k_values": [
+      0,
+      200
+    ],
+    "sq_bits": 8,
+    "lsh_n_tables": 8,
+    "lsh_hash_bits": 8,
+    "lsh_probe": 1,
+    "no_plots": false,
+    "quick": false
+  },
+  "protocol": {
+    "n": 1000000,
+    "dim": 128,
+    "metric": "cosine",
+    "k": 10,
+    "queries": 100,
+    "warmup": 5,
+    "datasets": [
+      "clustered",
+      "gaussian"
+    ],
+    "data_seed": 42,
+    "index_seed": 7,
+    "cluster_centers": 64,
+    "cluster_noise": 0.15,
+    "nlist": 64,
+    "nprobe": 8,
+    "kmeans_iters": 20,
+    "n_subquantizers": 16,
+    "n_centroids": 256,
+    "pq_kmeans_iters": 10,
+    "rerank_k_values": [
+      0,
+      200
+    ],
+    "sq_bits": 8,
+    "lsh_n_tables": 8,
+    "lsh_hash_bits": 8,
+    "lsh_probe": 1
+  },
+  "datasets": [
+    {
+      "dataset": "clustered",
+      "n": 1000000,
+      "queries": 100,
+      "data_gen_s": 0.918,
+      "load_s": 1.779,
+      "raw_vectors_bytes": 512000000
+    },
+    {
+      "dataset": "gaussian",
+      "n": 1000000,
+      "queries": 100,
+      "data_gen_s": 0.651,
+      "load_s": 1.733,
+      "raw_vectors_bytes": 512000000
+    }
+  ],
+  "raw_vectors_bytes": 512000000,
+  "raw_vectors_mib": 488.28,
+  "exclusions": [
+    {
+      "index": "hnsw",
+      "status": "excluded",
+      "measured": false,
+      "reference_100k_build_s": {
+        "clustered": 112.2156,
+        "gaussian": 209.2947
+      },
+      "linear_10x_extrapolation_s": {
+        "clustered": 1122.2,
+        "gaussian": 2092.9
+      },
+      "basis": "Pure-Python HNSW build is not feasible in this bounded 1M run. Committed 100k builds in bench/results/scale.json: clustered=112.2s / gaussian=209.3s; a naive 10x linear extrapolation is clustered=1122s / gaussian=2093s (~19-35 min) before any queries, and HNSW construction is superlinear at larger n. No 1M HNSW timing or recall is claimed."
+    }
+  ],
+  "memory_accounting": "vectors_bytes=n*dim*4 (stored float32 matrix); index_bytes=index.memory_bytes() packed estimate excluding Python object overhead (notably LSH bucket dicts/lists); total_bytes=vectors_bytes+index_bytes; norms_cache_bytes=n*8 float64 cosine row norms cached lazily by exact search; total_with_norms_bytes adds it; rss_bytes and peak_rss_bytes are process-level measurements (bytes). Dataset arrays are deleted after add_batch; raw datasets are never written to disk.",
+  "command": "python3 -m bench.scale_1m_benchmark --out bench/results_1m",
+  "fallback_command": "VECTORFORGE_DISABLE_NATIVE=1 python3 -m bench.scale_1m_benchmark --out bench/results_1m",
+  "benchmark_wall_s": 335.249,
+  "total_wall_s": 335.956,
+  "rows": 12,
+  "notes": [
+    "Synthetic generators and seeds match bench/benchmark.py; queries are the last nq held-out samples from the same generator call (data seed 42).",
+    "build_s covers only engine.build_index(); load_s covers engine.add_batch() and is reported separately. Timings are single-run wall clock on one machine.",
+    "Non-timing result fields (recall, configs, memory accounting) are deterministic for fixed args; timings and RSS vary with machine load.",
+    "HNSW is excluded with measured 100k basis under exclusions; no 1M HNSW number is measured or claimed. SQ4 and LSH/SQ parameter sweeps are not part of this scale run."
+  ]
+}

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vectorforge"
 version = "0.3.0"
-description = "Vector search engine built from scratch: exact brute force, HNSW, IVF-Flat and IVF-PQ with Product Quantization."
+description = "Vector search engine built from scratch: exact scan, HNSW, IVF-Flat, IVF-PQ with reranking, LSH and scalar quantization, plus metadata filters, tombstones, batch search and optional native helpers."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
