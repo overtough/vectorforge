@@ -605,5 +605,118 @@ class TestLshSqCLI(unittest.TestCase):
             self.assertNotIn("sq", info)
 
 
+class TestBatchCLI(unittest.TestCase):
+    def test_search_batch_workflow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "db.vf")
+            self.assertEqual(run_cli("create", path, "--dim", "3", "--metric", "cosine")[0], 0)
+            for vid, vec, meta in (
+                ("a", [1, 0, 0], {"color": "red"}),
+                ("b", [0, 1, 0], {"color": "blue"}),
+                ("c", [0.9, 0.1, 0], {"color": "red"}),
+            ):
+                code, _, err = run_cli(
+                    "add", path, "--id", vid, "--vector", json.dumps(vec),
+                    "--metadata", json.dumps(meta),
+                )
+                self.assertEqual(code, 0, err)
+            queries = json.dumps([[1, 0, 0], [0, 1, 0], [0, 0, 1]])
+
+            code, out, err = run_cli("search-batch", path, "--queries", queries, "-k", "2")
+            self.assertEqual(code, 0, err)
+            payload = json.loads(out)
+            self.assertEqual(payload["mode"], "exact")
+            self.assertIsNone(payload["index_type"])
+            self.assertEqual((payload["k"], payload["workers"], payload["queries"]), (2, 1, 3))
+            self.assertGreaterEqual(payload["elapsed_ms"], 0.0)
+            self.assertEqual(
+                [entry["query_index"] for entry in payload["results"]], [0, 1, 2]
+            )
+            self.assertEqual(
+                [r["id"] for r in payload["results"][0]["results"]], ["a", "c"]
+            )
+            self.assertEqual(
+                [r["id"] for r in payload["results"][1]["results"]], ["b", "c"]
+            )
+            for i, q in enumerate(json.loads(queries)):
+                code, single, _ = run_cli("search", path, "--vector", json.dumps(q), "-k", "2")
+                self.assertEqual(code, 0)
+                self.assertEqual(payload["results"][i]["results"], json.loads(single)["results"])
+
+            # Worker threads preserve order and give the same results as serial.
+            code, out, err = run_cli(
+                "search-batch", path, "--queries", queries, "-k", "2", "--workers", "4"
+            )
+            self.assertEqual(code, 0, err)
+            threaded = json.loads(out)
+            self.assertEqual(threaded["workers"], 4)
+            self.assertEqual(threaded["results"], payload["results"])
+
+            # A metadata filter is applied to every query.
+            code, out, err = run_cli(
+                "search-batch", path, "--queries", queries, "-k", "2", "--workers", "2",
+                "--filter", '{"color": "red"}',
+            )
+            self.assertEqual(code, 0, err)
+            filtered = json.loads(out)
+            self.assertEqual(
+                [r["id"] for r in filtered["results"][0]["results"]], ["a", "c"]
+            )
+            for i, q in enumerate(json.loads(queries)):
+                code, single, _ = run_cli(
+                    "search", path, "--vector", json.dumps(q), "-k", "2",
+                    "--filter", '{"color": "red"}',
+                )
+                self.assertEqual(code, 0)
+                self.assertEqual(
+                    filtered["results"][i]["results"], json.loads(single)["results"]
+                )
+
+            # ANN auto mode + an index-specific override agree with single search.
+            code, _, err = run_cli(
+                "build", path, "--M", "4", "--ef-construction", "20", "--ef-search", "4"
+            )
+            self.assertEqual(code, 0, err)
+            code, out, err = run_cli(
+                "search-batch", path, "--queries", queries, "-k", "2", "--workers", "2",
+                "--ef-search", "8",
+            )
+            self.assertEqual(code, 0, err)
+            ann = json.loads(out)
+            self.assertEqual((ann["mode"], ann["index_type"]), ("ann", "hnsw"))
+            for i, q in enumerate(json.loads(queries)):
+                code, single, _ = run_cli(
+                    "search", path, "--vector", json.dumps(q), "-k", "2", "--mode", "ann",
+                    "--ef-search", "8",
+                )
+                self.assertEqual(code, 0)
+                self.assertEqual(ann["results"][i]["results"], json.loads(single)["results"])
+
+            code, out, err = run_cli("search-batch", path, "--queries", "[]")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out)["results"], [])
+
+            for text, needle in (
+                ("nope", "--queries"),
+                ("[[1, 0]]", "shape (3,)"),
+                ("[[true, 0, 0]]", "queries[0]"),
+                ('{"q": [[1, 0, 0]]}', "--queries"),
+            ):
+                with self.subTest(queries=text):
+                    code, out, err = run_cli("search-batch", path, "--queries", text)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(out, "")
+                    self.assertIn(needle, err)
+            code, _, err = run_cli("search-batch", path, "--queries", queries, "--workers", "0")
+            self.assertEqual(code, 1)
+            self.assertIn("workers", err)
+            code, _, err = run_cli("search-batch", path, "--queries", queries, "--nprobe", "2")
+            self.assertEqual(code, 1)
+            self.assertIn("--nprobe", err)
+            with self.assertRaises(SystemExit) as caught:
+                run_cli("search-batch", path, "--queries", queries, "--workers", "many")
+            self.assertEqual(caught.exception.code, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

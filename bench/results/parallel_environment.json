@@ -1,0 +1,67 @@
+{
+  "timestamp_utc": "2026-12-25T18:59:40Z",
+  "platform": "macOS-27.4-arm64-arm-64bit-Mach-O",
+  "machine": "arm64",
+  "processor": "arm",
+  "cpu": "Apple M4",
+  "cpu_count": 10,
+  "python": "3.14.7",
+  "numpy": "2.5.2",
+  "dataset": {
+    "dim": 128,
+    "metric": "cosine",
+    "k": 10,
+    "data_seed": 42,
+    "hnsw_seed": 7,
+    "cluster_centers": 64,
+    "cluster_noise": 0.15
+  },
+  "benchmark": "parallel_batch",
+  "gil_enabled": true,
+  "gil_disabled_build": false,
+  "thread_env": {
+    "OMP_NUM_THREADS": null,
+    "OPENBLAS_NUM_THREADS": null,
+    "MKL_NUM_THREADS": null,
+    "VECLIB_MAXIMUM_THREADS": null,
+    "NUMEXPR_NUM_THREADS": null
+  },
+  "executor": "concurrent.futures.ThreadPoolExecutor(max_workers=workers); a fresh pool per search_batch call",
+  "args": {
+    "out": "bench/results",
+    "sizes": [
+      10000,
+      100000
+    ],
+    "queries": 100,
+    "k": 10,
+    "dim": 128,
+    "warmup": 5,
+    "repeats": 3,
+    "workers": [
+      1,
+      2,
+      4,
+      8
+    ],
+    "methods": [
+      "exact",
+      "ivf",
+      "hnsw"
+    ],
+    "datasets": [
+      "clustered",
+      "gaussian"
+    ],
+    "M": 16,
+    "ef_construction": 200,
+    "ef_search": 100,
+    "nlist": 64,
+    "nprobe": 8,
+    "kmeans_iters": 20,
+    "data_seed": 42,
+    "index_seed": 7,
+    "no_plots": false,
+    "quick": false
+  }
+}

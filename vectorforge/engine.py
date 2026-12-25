@@ -40,7 +40,9 @@ readable too; the two optional keys extend version 4 without a version bump.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 import os
 from pathlib import Path
 import struct
@@ -60,6 +62,19 @@ from .store import VectorStore
 FILE_MAGIC = b"VFORGE1\n"
 FILE_VERSION = 4
 MAX_HEADER_BYTES = 1 << 30
+
+
+def _validate_workers(workers) -> int | None:
+    """Validate the batch search worker count (``None`` means serial)."""
+    if workers is None:
+        return None
+    if (
+        isinstance(workers, bool)
+        or not isinstance(workers, (int, np.integer))
+        or int(workers) < 1
+    ):
+        raise ValueError("workers must be an integer >= 1")
+    return int(workers)
 
 
 class VectorForge:
@@ -362,6 +377,90 @@ class VectorForge:
             probe=probe,
             filter=filter,
         )
+
+    def search_batch(
+        self,
+        queries,
+        k: int = 10,
+        mode: str = "auto",
+        workers: int | None = None,
+        ef_search: int | None = None,
+        nprobe: int | None = None,
+        rerank_k: int | None = None,
+        probe: int | None = None,
+        filter=None,
+    ) -> list[list[tuple[str, float]]]:
+        """Run :meth:`search` for many queries, optionally on worker threads.
+
+        ``queries`` is any iterable of query vectors.  Results are returned in
+        input order and equal calling :meth:`search` serially with the same
+        ``k``, ``mode``, overrides and ``filter``.  ``workers=None`` (the
+        default) or ``1`` runs serially in the calling thread; an integer >= 1
+        uses ``ThreadPoolExecutor(max_workers=workers)``.  An empty ``queries``
+        returns ``[]``.
+
+        Thread-safety: searches only read engine state, so concurrent searches
+        are safe.  Writes (``add``, ``add_batch``, ``delete``, ``build_index``,
+        ``save``) must not run while a batch is in flight: the engine has no
+        lock, and a mutation racing with readers is undefined.  A callable
+        ``filter`` is invoked from worker threads and must be thread-safe.
+        """
+        if mode not in ("auto", "exact", "ann"):
+            raise ValueError("mode must be 'auto', 'exact' or 'ann'")
+        validate_k(k)
+        workers = _validate_workers(workers)
+        queries = list(queries)
+        if not queries:
+            return []
+        if mode == "auto":
+            mode = "ann" if self._index is not None else "exact"
+        if mode == "ann":
+            if self._index is None:
+                raise RuntimeError(
+                    "no ANN index built; call build_index() or use mode='exact'"
+                )
+            self._warm_read_caches(probe)
+
+        def one(query):
+            return self.search(
+                query,
+                k,
+                mode=mode,
+                ef_search=ef_search,
+                nprobe=nprobe,
+                rerank_k=rerank_k,
+                probe=probe,
+                filter=filter,
+            )
+
+        if workers is None or workers == 1:
+            return [one(query) for query in queries]
+        # executor.map yields in input order and re-raises the first error;
+        # the context manager joins the pool before the exception propagates.
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(one, queries))
+
+    def _warm_read_caches(self, probe) -> None:
+        """Fill lazy search caches before worker threads start.
+
+        HNSW normalises rows and LSH expands probe-bit masks lazily inside
+        search; warming them here keeps the parallel phase read-only.
+        """
+        if isinstance(self._index, HnswIndex):
+            self._index._ensure_units()
+        elif isinstance(self._index, LshIndex):
+            index = self._index
+            radius = index.probe if probe is None else probe
+            if (
+                not isinstance(radius, bool)
+                and isinstance(radius, (int, np.integer))
+                and 0 <= int(radius) < index.hash_bits
+                and sum(
+                    math.comb(index.hash_bits, i) for i in range(int(radius) + 1)
+                )
+                < len(self)
+            ):
+                index._probe_masks(int(radius))
 
     def info(self) -> dict:
         info = {

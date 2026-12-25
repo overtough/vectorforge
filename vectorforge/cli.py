@@ -15,6 +15,7 @@ Examples:
     python -m vectorforge search db.vf --vector "[1, 2, 3]" -k 5 [--mode auto|exact|ann]
     python -m vectorforge search db.vf --vector "[1, 2, 3]" -k 5 --probe 2   # LSH Hamming radius
     python -m vectorforge search db.vf --vector "[1, 2, 3]" --filter '{"color": "red"}'
+    python -m vectorforge search-batch db.vf --queries '[[1, 2, 3], [2, 0, 1]]' -k 5 --workers 4
     python -m vectorforge info db.vf
 """
 
@@ -43,6 +44,23 @@ def _parse_vector(text: str) -> list[float]:
     ):
         raise ValueError("--vector must be a JSON list of numbers")
     return [float(x) for x in data]
+
+
+def _parse_queries(text: str) -> list[list[float]]:
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"--queries must be a JSON list of vectors: {exc}") from exc
+    if not isinstance(data, list):
+        raise ValueError("--queries must be a JSON list of vectors")
+    queries = []
+    for i, vector in enumerate(data):
+        if not isinstance(vector, list) or not all(
+            isinstance(x, (int, float)) and not isinstance(x, bool) for x in vector
+        ):
+            raise ValueError(f"--queries[{i}] must be a JSON list of numbers")
+        queries.append([float(x) for x in vector])
+    return queries
 
 
 def _parse_json_object(text: str, flag: str) -> dict:
@@ -180,21 +198,7 @@ def _cmd_search(args) -> int:
         mode = "ann" if engine.has_index else "exact"
     if mode == "ann" and not engine.has_index:
         raise ValueError("this database has no ANN index; run 'build' first or use --mode exact")
-    index_type = engine.index_type
-    if args.ef_search is not None and index_type != "hnsw":
-        if index_type in ("ivf", "ivf_pq"):
-            raise ValueError(
-                "--ef-search applies only to HNSW indexes; use --nprobe for IVF/IVF-PQ"
-            )
-        raise ValueError("--ef-search applies only to HNSW indexes")
-    if args.nprobe is not None and index_type not in ("ivf", "ivf_pq"):
-        if index_type == "hnsw":
-            raise ValueError(
-                "--nprobe applies only to IVF/IVF-PQ indexes; use --ef-search for HNSW"
-            )
-        raise ValueError("--nprobe applies only to IVF/IVF-PQ indexes")
-    if args.probe is not None and index_type != "lsh":
-        raise ValueError("--probe applies only to LSH indexes")
+    _check_search_overrides(engine, args)
     started = time.perf_counter()
     results = engine.search(
         query,
@@ -215,6 +219,73 @@ def _cmd_search(args) -> int:
                 "k": args.k,
                 "elapsed_ms": round(elapsed_ms, 3),
                 "results": [{"id": rid, "score": score} for rid, score in results],
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _check_search_overrides(engine: VectorForge, args) -> None:
+    """Reject index-specific search flags that do not apply to ``engine``."""
+    index_type = engine.index_type
+    if args.ef_search is not None and index_type != "hnsw":
+        if index_type in ("ivf", "ivf_pq"):
+            raise ValueError(
+                "--ef-search applies only to HNSW indexes; use --nprobe for IVF/IVF-PQ"
+            )
+        raise ValueError("--ef-search applies only to HNSW indexes")
+    if args.nprobe is not None and index_type not in ("ivf", "ivf_pq"):
+        if index_type == "hnsw":
+            raise ValueError(
+                "--nprobe applies only to IVF/IVF-PQ indexes; use --ef-search for HNSW"
+            )
+        raise ValueError("--nprobe applies only to IVF/IVF-PQ indexes")
+    if args.probe is not None and index_type != "lsh":
+        raise ValueError("--probe applies only to LSH indexes")
+
+
+def _cmd_search_batch(args) -> int:
+    engine = VectorForge.load(args.path)
+    queries = _parse_queries(args.queries)
+    filter_spec = (
+        _parse_json_object(args.filter, "--filter") if args.filter is not None else None
+    )
+    mode = args.mode
+    if mode == "auto":
+        mode = "ann" if engine.has_index else "exact"
+    if mode == "ann" and not engine.has_index:
+        raise ValueError("this database has no ANN index; run 'build' first or use --mode exact")
+    _check_search_overrides(engine, args)
+    started = time.perf_counter()
+    batches = engine.search_batch(
+        queries,
+        k=args.k,
+        mode=mode,
+        workers=args.workers,
+        ef_search=args.ef_search,
+        nprobe=args.nprobe,
+        probe=args.probe,
+        filter=filter_spec,
+    )
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    print(
+        json.dumps(
+            {
+                "mode": mode,
+                "metric": engine.metric,
+                "index_type": engine.index_type,
+                "k": args.k,
+                "workers": 1 if args.workers is None else args.workers,
+                "queries": len(queries),
+                "elapsed_ms": round(elapsed_ms, 3),
+                "results": [
+                    {
+                        "query_index": i,
+                        "results": [{"id": rid, "score": score} for rid, score in rows],
+                    }
+                    for i, rows in enumerate(batches)
+                ],
             },
             indent=2,
         )
@@ -318,6 +389,28 @@ def build_parser() -> argparse.ArgumentParser:
                    help="LSH: override the Hamming radius of buckets probed per table")
     p.add_argument("--filter", default=None, help='JSON object; keep only rows whose metadata contains every key/value, e.g. \'{"color": "red"}\'')
     p.set_defaults(func=_cmd_search)
+
+    p = sub.add_parser("search-batch", help="search many queries, optionally on worker threads")
+    p.add_argument("path")
+    p.add_argument(
+        "--queries",
+        required=True,
+        help="JSON list of query vectors, e.g. '[[0.1, 0.2, 0.3], [0.2, 0.1, 0.3]]'",
+    )
+    p.add_argument("-k", type=int, default=10)
+    p.add_argument("--mode", choices=("auto", "exact", "ann"), default="auto")
+    p.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="worker threads (default: serial); 1 also runs serially",
+    )
+    p.add_argument("--ef-search", type=int, default=None, help="HNSW: override search beam width")
+    p.add_argument("--nprobe", type=int, default=None, help="IVF/IVF-PQ: override number of probed lists")
+    p.add_argument("--probe", type=int, default=None,
+                   help="LSH: override the Hamming radius of buckets probed per table")
+    p.add_argument("--filter", default=None, help='JSON object; keep only rows whose metadata contains every key/value, e.g. \'{"color": "red"}\'')
+    p.set_defaults(func=_cmd_search_batch)
 
     p = sub.add_parser("info", help="show database contents and index parameters")
     p.add_argument("path")
