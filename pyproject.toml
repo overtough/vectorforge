@@ -11,7 +11,9 @@ requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
+web = ["flask>=3.0"]
 bench = ["matplotlib>=3.7"]
+demo = ["sentence-transformers>=3.0"]
 
 [project.scripts]
 vectorforge = "vectorforge.cli:main"
